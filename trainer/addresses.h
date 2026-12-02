@@ -187,6 +187,9 @@ namespace GameOffsets
     // List<T> + 0x18 stores the number of valid entries.
     inline constexpr uintptr_t LIST_SIZE = 0x18;
 
+    // Managed arrays store their 64-bit length at +0x18.
+    inline constexpr uintptr_t MANAGED_ARRAY_LENGTH = 0x18;
+
     // Managed reference arrays begin their first element at +0x20.
     inline constexpr uintptr_t MANAGED_ARRAY_FIRST_ELEMENT = 0x20;
 
@@ -195,6 +198,9 @@ namespace GameOffsets
 
     // Actor + 0x20 points to the Actor's controller.
     inline constexpr uintptr_t ACTOR_CONTROLLER = 0x20;
+
+    // Actor + 0xF8 points to Transform[] animatedBones.
+    inline constexpr uintptr_t ACTOR_ANIMATED_BONES = 0xF8;
 
     // Actor + 0x128 stores the Actor's health.
     inline constexpr uintptr_t ACTOR_HEALTH = 0x128;
@@ -245,6 +251,56 @@ namespace GameOffsets
     inline constexpr uintptr_t RECOIL_SPREAD_PRONE_MULTIPLIER = 0xFC;
     inline constexpr uintptr_t RECOIL_FOLLOWUP_SPREAD_PRONE_MULTIPLIER = 0x100;
     inline constexpr uintptr_t RECOIL_SNAP_PRONE_MULTIPLIER = 0x104;
+}
+
+
+// These offsets describe Unity's managed Transform wrapper and the
+// corresponding native Transform hierarchy used by Ravenfield EA40.
+namespace UnityTransformOffsets
+{
+    // UnityEngine.Object +0x10 stores m_CachedPtr.
+    inline constexpr uintptr_t OBJECT_CACHED_PTR = 0x10;
+
+    // Native Transform +0x28 points back to its managed Transform wrapper.
+    inline constexpr uintptr_t NATIVE_MANAGED_BACK_POINTER = 0x28;
+
+    // Native Transform +0x38 points to the Transform hierarchy.
+    inline constexpr uintptr_t NATIVE_HIERARCHY = 0x38;
+
+    // Native Transform +0x40 stores the Transform's signed hierarchy index.
+    inline constexpr uintptr_t NATIVE_INDEX = 0x40;
+
+    // Hierarchy +0x10 is a uint32 upper bound for valid Transform indices.
+    inline constexpr uintptr_t HIERARCHY_UPPER_BOUND = 0x10;
+
+    // Hierarchy +0x18 points to the 0x30-byte local TRS entries.
+    inline constexpr uintptr_t HIERARCHY_TRS_ARRAY = 0x18;
+
+    // Hierarchy +0x20 points to signed int32 parent indices.
+    inline constexpr uintptr_t HIERARCHY_PARENT_ARRAY = 0x20;
+
+    // Hierarchy +0x30 points to native Transform pointers indexed by hierarchy index.
+    inline constexpr uintptr_t HIERARCHY_NATIVE_TRANSFORM_ARRAY = 0x30;
+
+    // Each local Transform TRS entry occupies 0x30 bytes.
+    inline constexpr uintptr_t TRS_STRIDE = 0x30;
+
+    // Translation begins at +0x00 inside each TRS entry.
+    inline constexpr uintptr_t TRS_POSITION = 0x00;
+
+    // Quaternion rotation begins at +0x10 in x, y, z, w order.
+    inline constexpr uintptr_t TRS_ROTATION = 0x10;
+
+    // Local scale begins at +0x20.
+    inline constexpr uintptr_t TRS_SCALE = 0x20;
+}
+
+
+// These are the validated indices inside Actor.animatedBones.
+namespace RavenfieldBoneIndices
+{
+    // Bone.004 is the live animated head.
+    inline constexpr std::uint64_t HEAD = 3;
 }
 
 

@@ -30,6 +30,12 @@ public:
     bool GetClosestAimTarget(Vec2& outTarget) const;
 
 private:
+    // This resolves Actor.animatedBones[3] and calculates the real animated
+    // head position by walking Unity's native Transform hierarchy.
+    bool GetActorHeadPosition(
+        uintptr_t actor,
+        Vec3& outHeadPosition) const;
+
     // This transforms a world position into the local camera coordinate system.
     static Vec3 TransformPoint(
         const UnityMatrix4x4& matrix,
