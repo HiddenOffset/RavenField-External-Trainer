@@ -13,13 +13,20 @@ struct Address
 
 namespace GameAddresses
 {
-    // ActorManager pointer chain used by the dot ESP.
-    const Address ACTOR_MANAGER = {
-        "Actor Manager",
-        0x01A6D6A0,
-        { 0x120, 0x48, 0x60, 0x178, 0xA80 },
-        "pointer"
-    };
+    /*
+    // LEGACY ACTORMANAGER LOCATOR - BROKEN AFTER RAVENFIELD UPDATE.
+    //
+    // This used to resolve ActorManager through UnityPlayer.dll.
+    // The ActorManager object itself and its fields are still valid,
+    // but this pointer chain no longer reaches it.
+    //
+    // const Address ACTOR_MANAGER = {
+    //     "Actor Manager",
+    //     0x01A6D6A0,
+    //     { 0x120, 0x48, 0x60, 0x178, 0xA80 },
+    //     "pointer"
+    // };
+    */
 
     // Player Object + 0x128.
     const Address HEALTH = {
@@ -164,7 +171,8 @@ namespace GameAddresses
     };
 }
 
-// These offsets are relative to already-resolved game objects.
+
+// These offsets are relative to already-resolved Ravenfield game objects.
 namespace GameOffsets
 {
     // ActorManager + 0x100 points to the managed List<Actor>.
@@ -200,13 +208,16 @@ namespace GameOffsets
     // Controller + 0x120 stores the active camera WorldToLocal Matrix4x4 inline.
     inline constexpr uintptr_t CONTROLLER_WORLD_TO_LOCAL = 0x120;
 
-    // fpParent + 0x0F4 stores the current ADS interpolation ratio.
-    inline constexpr uintptr_t FP_PARENT_FOV_RATIO = 0x0F4;
+    // Controller + 0x160 stores the active camera LocalToWorld Matrix4x4 inline.
+    inline constexpr uintptr_t CONTROLLER_LOCAL_TO_WORLD = 0x160;
+
+    // fpParent + 0xF4 stores the current ADS interpolation ratio.
+    inline constexpr uintptr_t FP_PARENT_FOV_RATIO = 0xF4;
 
     // fpParent + 0x104 stores the normal hip-fire FOV.
     inline constexpr uintptr_t FP_PARENT_NORMAL_FOV = 0x104;
 
-    // fpParent + 0x108 stores the current weapon's fully zoomed ADS FOV.
+    // fpParent + 0x108 stores the weapon's fully zoomed ADS FOV.
     inline constexpr uintptr_t FP_PARENT_ZOOM_FOV = 0x108;
 
     // Weapon + 0x40 points to the Weapon.Configuration object.
@@ -217,38 +228,72 @@ namespace GameOffsets
 
     // The following fields are relative to Weapon.Configuration.
     inline constexpr uintptr_t RECOIL_KICKBACK = 0xC0;
-
     inline constexpr uintptr_t RECOIL_RANDOM_KICK = 0xC4;
-
     inline constexpr uintptr_t RECOIL_SPREAD = 0xC8;
-
     inline constexpr uintptr_t RECOIL_FOLLOWUP_SPREAD_GAIN = 0xCC;
-
     inline constexpr uintptr_t RECOIL_FOLLOWUP_MAX_SPREAD_HIP = 0xD0;
-
     inline constexpr uintptr_t RECOIL_FOLLOWUP_MAX_SPREAD_AIM = 0xD4;
-
     inline constexpr uintptr_t RECOIL_FOLLOWUP_SPREAD_STAY_TIME = 0xD8;
-
     inline constexpr uintptr_t RECOIL_FOLLOWUP_SPREAD_DISSIPATE_TIME = 0xDC;
-
     inline constexpr uintptr_t RECOIL_SNAP_MAGNITUDE = 0xE0;
-
     inline constexpr uintptr_t RECOIL_SNAP_DURATION = 0xE4;
-
     inline constexpr uintptr_t RECOIL_SNAP_FREQUENCY = 0xE8;
-
     inline constexpr uintptr_t RECOIL_RATTLE_MAGNITUDE = 0xEC;
-
     inline constexpr uintptr_t RECOIL_RATTLE_DURATION = 0xF0;
-
     inline constexpr uintptr_t RECOIL_RATTLE_FREQUENCY = 0xF4;
-
     inline constexpr uintptr_t RECOIL_KICKBACK_PRONE_MULTIPLIER = 0xF8;
-
     inline constexpr uintptr_t RECOIL_SPREAD_PRONE_MULTIPLIER = 0xFC;
-
     inline constexpr uintptr_t RECOIL_FOLLOWUP_SPREAD_PRONE_MULTIPLIER = 0x100;
-
     inline constexpr uintptr_t RECOIL_SNAP_PRONE_MULTIPLIER = 0x104;
+}
+
+
+// These offsets describe the Mono runtime structures used to locate
+// ActorManager.instance without relying on the old UnityPlayer pointer chain.
+namespace MonoOffsets
+{
+    // MonoDomain + 0xE0 points to the GPtrArray containing MonoVTable pointers.
+    inline constexpr uintptr_t DOMAIN_VTABLE_ARRAY = 0xE0;
+
+    // GPtrArray layout.
+    inline constexpr uintptr_t GPTR_ARRAY_DATA = 0x00;
+    inline constexpr uintptr_t GPTR_ARRAY_LENGTH = 0x08;
+
+    // MonoVTable + 0x00 points to the corresponding MonoClass.
+    inline constexpr uintptr_t VTABLE_CLASS = 0x00;
+
+    // MonoVTable + 0x10 points back to the MonoDomain.
+    // This can be used as a sanity check when scanning vtables.
+    inline constexpr uintptr_t VTABLE_DOMAIN = 0x10;
+
+    // In the current Mono build, ActorManager's static data is at vtable + 0x60.
+    inline constexpr uintptr_t VTABLE_STATIC_DATA = 0x60;
+
+    // MonoClass + 0x48 points to the class name string.
+    inline constexpr uintptr_t CLASS_NAME = 0x48;
+
+    // MonoClass + 0x50 points to the namespace string.
+    inline constexpr uintptr_t CLASS_NAMESPACE = 0x50;
+
+    // MonoClass + 0x98 points to its MonoClassField table.
+    inline constexpr uintptr_t CLASS_FIELDS = 0x98;
+
+    // MonoClass + 0xD0 points to runtime information.
+    inline constexpr uintptr_t CLASS_RUNTIME_INFO = 0xD0;
+
+    // MonoClassField entries are 0x20 bytes each.
+    inline constexpr uintptr_t CLASS_FIELD_SIZE = 0x20;
+
+    // MonoClassField + 0x08 points to the field's name.
+    inline constexpr uintptr_t CLASS_FIELD_NAME = 0x08;
+
+    // MonoClassField + 0x10 points back to the parent class.
+    inline constexpr uintptr_t CLASS_FIELD_PARENT = 0x10;
+
+    // MonoClassField + 0x18 stores the field/static-data offset.
+    inline constexpr uintptr_t CLASS_FIELD_OFFSET = 0x18;
+
+    // ActorManager.instance is confirmed by Mono metadata to occupy
+    // static-data offset 0x0 in this Ravenfield build.
+    inline constexpr uintptr_t ACTOR_MANAGER_INSTANCE = 0x00;
 }

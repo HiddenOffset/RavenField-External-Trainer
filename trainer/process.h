@@ -6,9 +6,22 @@
 
 DWORD GetProcessId(const wchar_t* proc);
 
-uintptr_t GetModuleBaseAddress(DWORD procId, const wchar_t* modName);
+uintptr_t GetModuleBaseAddress(
+    DWORD procId,
+    const wchar_t* modName);
 
-uintptr_t findDMAAddy(HANDLE hProc, uintptr_t ptr, std::vector<unsigned int> offsets);
+uintptr_t findDMAAddy(
+    HANDLE hProc,
+    uintptr_t ptr,
+    std::vector<unsigned int> offsets);
 
-// This finds the largest visible top-level window that belongs to the Ravenfield process ID.
+// This finds the largest visible top-level window that belongs to Ravenfield.
 HWND FindMainWindow(DWORD procId);
+
+// This locates ActorManager.instance through Ravenfield's Mono runtime.
+//
+// Unlike the old UnityPlayer pointer chain, this finds the ActorManager class
+// by name and reads its confirmed static "instance" field.
+uintptr_t FindActorManagerViaMono(
+    HANDLE hProcess,
+    DWORD procId);

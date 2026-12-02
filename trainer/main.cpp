@@ -1778,13 +1778,12 @@ int main()
             // Projection only runs when the game has usable client dimensions.
             if (haveClientDimensions)
             {
-                // ActorManager is re-resolved every frame just like
-                // the existing ESP implementation.
+              
                 uintptr_t actorManager =
-                    ResolveAddress(
+                    FindActorManagerViaMono(
                         hProcess,
-                        moduleBase,
-                        GameAddresses::ACTOR_MANAGER);
+                        procId);
+
 
                 // This runs the existing enemy filtering and WorldToScreen calculations.
                 const bool collectionSucceeded =
