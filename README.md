@@ -1,4 +1,4 @@
-# Ravenfield Trainer EA39 (updated 9/29/26)
+# Ravenfield Trainer EA40 (updated 12/02/26)
 
 ## what’s ravenfield?
 ravenfield is a single-player/team-based shooter with bots.
@@ -6,7 +6,7 @@ ravenfield is a single-player/team-based shooter with bots.
 ## what this project is
 a small external trainer for the ea39 build of ravenfield. it finds key player stats, weapon data, actors, and camera information in memory, then reads/writes them to provide gameplay features such as infinite health/ammo, no recoil, no overheat, faster movement, enemy esp, and basic aim assist.
 
-the trainer is currently on **version 1.3**.
+the trainer is currently on **version 1.4**.
 
 the project also includes a **bot dot esp** that projects enemy world positions onto the screen and draws a red dot over each living enemy, as well as a basic **hold-to-aim assist** that uses the same screen-space enemy data.
 
