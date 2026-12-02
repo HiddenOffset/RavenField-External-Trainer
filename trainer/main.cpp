@@ -163,7 +163,7 @@ void PrintWelcome()
     std::cout
         << "Raven";
 
-    // White text for "field Trainer EA39".
+    // White text for "field Trainer EA40".
     SetConsoleTextAttribute(
         hConsole,
         FOREGROUND_RED |
@@ -171,7 +171,7 @@ void PrintWelcome()
         FOREGROUND_BLUE);
 
     std::cout
-        << "field Trainer EA39, by hiddenOffset"
+        << "field Trainer EA40, by hiddenOffset"
         << std::endl;
 
     std::cout
