@@ -1,14 +1,18 @@
 # Ravenfield Trainer EA40 (updated 12/02/26)
 
 ## what’s ravenfield?
-ravenfield is a single-player/team-based shooter with bots.
+ravenfield is a single-player/team-based shooter focused on battles against bots.
 
 ## what this project is
-a small external trainer for the ea39 build of ravenfield. it finds key player stats, weapon data, actors, and camera information in memory, then reads/writes them to provide gameplay features such as infinite health/ammo, no recoil, no overheat, faster movement, enemy esp, and basic aim assist.
+a small external trainer for the **ea40 build of ravenfield**.
+
+the trainer reads and writes ravenfield process memory to provide gameplay features such as infinite health/ammo, no recoil, no overheat, faster movement, infinite balance/no ragdoll, enemy esp, and basic aim assist.
 
 the trainer is currently on **version 1.4**.
 
-the project also includes a **bot dot esp** that projects enemy world positions onto the screen and draws a red dot over each living enemy, as well as a basic **hold-to-aim assist** that uses the same screen-space enemy data.
+the project also includes a **bot dot esp** that reads the game's actor list, resolves each living enemy's actual animated head position, projects it into screen space, and draws a red dot over the enemy's head.
+
+the same head-position data is also used by the **hold-to-aim assist** system.
 
 ## features & hotkeys
 - numpad 1: toggle health lock
@@ -21,67 +25,73 @@ the project also includes a **bot dot esp** that projects enemy world positions 
 - numpad 8: toggle disable weapon bobbing
 - numpad 9: cycle speed multiplier (1x → 2x → 3x → 1x)
 - f1: toggle bot dot esp
+- f2: toggle infinite balance / no ragdoll
 - left alt: hold aim assist
 - insert: exit trainer
 
-## no recoil
-the no recoil feature combines the previous no gun spread functionality with additional weapon recoil configuration values.
-
-while enabled, it disables values related to:
-- kickback
-- random kick
-- weapon spread
-- follow-up spread
-- snap
-- rattle
-- prone recoil/spread multipliers
-
-the trainer stores the original recoil configuration separately for each weapon/configuration encountered while the feature is enabled.
-
-this allows the player to switch between weapons without losing their individual original recoil values.
-
-when no recoil is disabled, each modified weapon is restored to its original configuration.
-
-the trainer also restores modified recoil values when the trainer exits.
-
 ## bot dot esp
-the esp reads the game's actor list and displays a red dot for each living enemy bot.
+the esp reads the game's managed actor list and displays a red dot over the animated head of each living enemy bot.
 
 it currently:
 - filters out the local player
 - filters out teammates
 - filters out dead actors
-- uses each enemy actor's cached world position
-- applies a temporary vertical offset to approximate head position
+- reads each actor's `animatedBones` transform array
+- uses `animatedBones[3]` (`Bone.004`) as the validated animated head
+- calculates the head's true world position through unity's native transform hierarchy
+- follows head movement during normal animation
+- follows the head when the actor crouches
 - uses the active camera world-to-local matrix for world-to-screen conversion
 - dynamically adjusts projection to the current weapon zoom while ads
 - dynamically follows the ravenfield window size and position
-- provides screen-space enemy positions for the aim assist system
+- provides the same screen-space head positions to the aim assist system
 
 the current esp is intentionally simple and only draws dots.
 
-future improvements may include using the actual animated head transform instead of a fixed vertical offset and adding additional visual options.
+## animated head tracking
+ea40 exposes an `animatedBones` transform array on each actor.
 
-## aim assist
-the trainer includes an experimental screen-space aim assist.
+the trainer uses:
 
-while **left alt** is held, the trainer:
-- reads visible enemy positions using the existing esp system
-- projects enemies into screen space
-- filters enemies outside the aim-assist targeting radius
-- selects the enemy closest to the center of the screen
-- moves the mouse toward the selected target
+`Actor +0xF8 → animatedBones → animatedBones[3] → Bone.004`
 
-the aim assist currently uses the same approximate head position as the bot dot esp.
+`Bone.004` was validated as the animated head across the actor list.
 
-future improvements may include reading the actual enemy head transform for more accurate targeting.
+the managed unity transform is converted into its native transform using `m_CachedPtr`, after which the trainer reads unity's native transform hierarchy and reconstructs the world position from the bone's local position, quaternion rotation, scale, and parent chain.
+
+this is more accurate than the previous system, which estimated the head by adding a fixed vertical offset to the actor's cached world position.
+
+the animated head also correctly moves downward while crouching, while the separate ragdoll head transform does not.
+
+## ea40 actormanager resolution
+the previous trainer resolved `ActorManager` through a multi-level `UnityPlayer.dll` pointer chain.
+
+that chain stopped working after the ea40 update.
+
+the ea40 trainer now locates `ActorManager.instance` through the mono runtime instead.
+
+the resolver:
+- locates `mono-2.0-bdwgc.dll`
+- resolves the exported `mono_get_root_domain` function
+- obtains the current mono root domain
+- scans the domain's mono vtables
+- finds the class named `ActorManager`
+- reads its static-data area
+- resolves the static `instance` field
+
+this avoids relying on the old broken `UnityPlayer.dll` pointer chain and continues to work across full ravenfield process restarts where heap addresses change.
 
 ## technical overview
 the trainer currently uses:
 - external process memory reading and writing
 - multi-level pointer chains
-- unity/mono runtime structures
-- managed actor lists
+- mono runtime inspection
+- dynamic `ActorManager.instance` resolution
+- managed `List<Actor>` and managed array layouts
+- unity managed/native object relationships
+- unity `Transform` hierarchy traversal
+- quaternion-based transform composition
+- animated humanoid bone tracking
 - weapon configuration objects
 - camera world-to-local matrices
 - dynamic field-of-view interpolation
@@ -92,29 +102,39 @@ the trainer currently uses:
 ## requirements
 - visual studio 2026 (or compatible msvc toolset)
 - windows
-- ravenfield ea39 running
-- target module: `unityplayer.dll`
-- suggested build: **release | x64**
+- ravenfield **ea40** running
+- 64-bit build
+- suggested configuration: **release | x64**
+
+important ravenfield modules used by the trainer include:
+- `UnityPlayer.dll`
+- `mono-2.0-bdwgc.dll`
 
 ## build & run
 1. open the solution in visual studio.
 2. set the configuration to **release | x64**.
 3. build the project.
-4. launch ravenfield ea39.
-5. run the trainer **as administrator**.
-6. use the hotkeys in-game.
-7. press **f1** to enable or disable the bot dot esp.
-8. hold **left alt** while an enemy is near the crosshair to use aim assist.
+4. launch ravenfield ea40.
+5. enter a match.
+6. run the trainer **as administrator**.
+7. use the hotkeys in-game.
+8. press **f1** to enable or disable the bot dot esp.
+9. hold **left alt** while an enemy is near the crosshair to use aim assist.
+10. press **insert** to safely exit the trainer.
 
 ## current limitations
-- esp and aim assist currently use a fixed vertical offset rather than the enemy's exact head transform.
-- some workshop/community-made maps may not behave the same as standard ravenfield maps.
-- the trainer is designed specifically around the ravenfield **ea39** build and may require updated offsets for other versions.
+- the trainer is designed specifically around the ravenfield **ea40** build and native unity offsets may require updates after future game/unity updates.
+- the animated head system is intended for living actors; dead/ragdolled actors use a separate physical skeleton.
+- prone, vehicles, ladders, and some unusual animation states have not been fully validated with the animated head system.
+- the aim assist is intentionally basic and selects targets using screen-space distance from the crosshair.
+- the current esp only renders simple dots rather than full boxes or skeletons.
 
 ## planned improvements
-- actual enemy head/bone position for esp and aim assist
-- improved esp visuals
+- additional esp visual options
+- skeleton esp using the discovered animated bone hierarchy
+- improved aim-assist configuration
 - configurable hotkeys
 - improved menu ui/ux
 - additional trainer features
 - improved stability and address validation
+- additional validation for prone, vehicles, ladders, death, and respawn states
