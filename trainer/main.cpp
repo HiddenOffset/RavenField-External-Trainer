@@ -203,7 +203,7 @@ void PrintMenu(
         "cls");
 
     std::cout
-        << "============== version 1.3  ==========="
+        << "============== version 1.4  ==========="
         << std::endl;
 
     std::cout
