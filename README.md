@@ -8,7 +8,7 @@ a small external trainer for the **ea40 build of ravenfield**.
 
 the trainer reads and writes ravenfield process memory to provide gameplay features such as infinite health/ammo, no recoil, no overheat, faster movement, infinite balance/no ragdoll, enemy esp, and basic aim assist.
 
-the trainer is currently on **version 1.5**.
+the trainer is currently on **version 1.6**.
 
 the project also includes a **bot dot esp** that reads the game's actor list, resolves each living enemy's actual animated head position, projects it into screen space, and draws a red dot over the enemy's head.
 

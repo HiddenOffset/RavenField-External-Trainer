@@ -7,6 +7,17 @@ struct Vec2
     float y;
 };
 
+// This stores one ESP marker: where to draw it and whether that enemy is
+// currently visible according to Ravenfield's line-of-sight table.
+//
+// visible is only ever true while Visible Targets Only (F4) is enabled.
+// The overlay draws visible enemies green and everything else red.
+struct EspDot
+{
+    Vec2 position;
+    bool visible;
+};
+
 // This stores a 3D position in Ravenfield world or camera space.
 struct Vec3
 {

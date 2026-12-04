@@ -28,7 +28,9 @@ public:
     bool UpdateBounds(int& clientWidth, int& clientHeight);
 
     // This replaces the points drawn by the next overlay paint.
-    void SetDots(const std::vector<Vec2>& dots);
+    //
+    // Visible enemies are drawn green; every other enemy is drawn red.
+    void SetDots(const std::vector<EspDot>& dots);
 
     // This removes every currently stored dot and refreshes the overlay.
     void Clear();
@@ -56,5 +58,5 @@ private:
     HWND gameWindow_ = nullptr;
 
     // These are the screen-space enemy points from the most recent ESP frame.
-    std::vector<Vec2> dots_;
+    std::vector<EspDot> dots_;
 };

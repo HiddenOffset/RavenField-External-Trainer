@@ -13,8 +13,13 @@ namespace
     // Pure black is treated as transparent by the layered-window color key.
     constexpr COLORREF kTransparentColor = RGB(0, 0, 0);
 
-    // The first ESP version intentionally draws only a small solid red dot.
+    // Enemies that are blocked (or whose visibility is unknown) are drawn red.
     constexpr COLORREF kDotColor = RGB(255, 0, 0);
+
+    // Enemies Ravenfield reports as visible are drawn green.
+    //
+    // This must never be pure black, which is the transparent color key.
+    constexpr COLORREF kVisibleDotColor = RGB(0, 255, 0);
 
     // This controls the requested dot radius in client-area pixels.
     constexpr int kDotRadius = 5;
@@ -196,7 +201,7 @@ bool Overlay::UpdateBounds(int& clientWidth, int& clientHeight)
     return true;
 }
 
-void Overlay::SetDots(const std::vector<Vec2>& dots)
+void Overlay::SetDots(const std::vector<EspDot>& dots)
 {
     // This copies the current frame's projected enemy points for Paint().
     dots_ = dots;
@@ -336,19 +341,23 @@ void Overlay::Paint()
     // Pure black becomes transparent because Create() configured it as the layered-window color key.
     FillRect(memoryDc, &clientRect, reinterpret_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
 
-    // This brush fills every requested ESP marker with solid red.
+    // These brushes fill blocked markers red and visible markers green.
     HBRUSH dotBrush = CreateSolidBrush(kDotColor);
+    HBRUSH visibleDotBrush = CreateSolidBrush(kVisibleDotColor);
 
     // A null stock pen prevents GDI from drawing a separate outline around each dot.
     HGDIOBJ oldBrush = SelectObject(memoryDc, reinterpret_cast<HGDIOBJ>(dotBrush));
     HGDIOBJ oldPen = SelectObject(memoryDc, GetStockObject(NULL_PEN));
 
     // This draws one simple filled circle at every projected living-enemy position.
-    for (const Vec2& dot : dots_)
+    for (const EspDot& dot : dots_)
     {
+        // Each dot picks its brush from its visibility state.
+        SelectObject(memoryDc, reinterpret_cast<HGDIOBJ>(dot.visible ? visibleDotBrush : dotBrush));
+
         // Rounding converts the floating-point projection result into stable GDI pixel coordinates.
-        const int x = static_cast<int>(std::lround(dot.x));
-        const int y = static_cast<int>(std::lround(dot.y));
+        const int x = static_cast<int>(std::lround(dot.position.x));
+        const int y = static_cast<int>(std::lround(dot.position.y));
 
         // This draws the requested five-pixel-radius dot centered on the WorldToScreen result.
         Ellipse(memoryDc,
@@ -366,8 +375,9 @@ void Overlay::Paint()
     SelectObject(memoryDc, oldBrush);
     SelectObject(memoryDc, oldBitmap);
 
-    // This releases the per-frame brush, bitmap, and memory DC after the final blit is complete.
+    // This releases the per-frame brushes, bitmap, and memory DC after the final blit is complete.
     DeleteObject(reinterpret_cast<HGDIOBJ>(dotBrush));
+    DeleteObject(reinterpret_cast<HGDIOBJ>(visibleDotBrush));
     DeleteObject(reinterpret_cast<HGDIOBJ>(backBuffer));
     DeleteDC(memoryDc);
 

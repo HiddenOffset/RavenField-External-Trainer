@@ -200,6 +200,7 @@ void PrintMenu(
     bool espEnabled,
     bool balanceEnabled,
     const char* noDamageFlinchText,
+    bool visibleTargetsEnabled,
     const std::string& notice)
 {
     // This clears the old menu before drawing the newest feature states.
@@ -207,7 +208,7 @@ void PrintMenu(
         "cls");
 
     std::cout
-        << "============== version 1.5  ==========="
+        << "============== version 1.6  ==========="
         << std::endl;
 
     std::cout
@@ -277,6 +278,12 @@ void PrintMenu(
     std::cout
         << "[F3]       No Damage Flinch: "
         << noDamageFlinchText
+        << std::endl;
+
+    // F4 limits Left Alt aim assist to enemies Ravenfield reports as visible.
+    std::cout
+        << "[F4]       Visible Targets Only: "
+        << (visibleTargetsEnabled ? "ON" : "OFF")
         << std::endl;
 
     // Aim assist activates only while Left Alt is physically held.
@@ -725,7 +732,7 @@ int main()
         hProcess);
 
     // This vector is reused for projected enemy ESP positions.
-    std::vector<Vec2> espDots;
+    std::vector<EspDot> espDots;
 
     // Resolve all existing trainer addresses.
     uintptr_t healthAddr =
@@ -856,6 +863,9 @@ int main()
     // This owns the ReceivedDamage scan, patch, and restore.
     DamageFlinchPatch noDamageFlinch;
 
+    // F4 controls Visible Targets Only for the Left Alt aim assist.
+    bool visibleTargetsEnabled = false;
+
     // These maps preserve the original recoil values for every object
     // touched while No Recoil is enabled.
     std::unordered_map<uintptr_t, float>
@@ -874,6 +884,7 @@ int main()
     bool lastIgnorePlayerState = false;
     bool lastWeaponBobbingState = false;
     bool lastEspState = false;
+    bool lastVisibleTargetsState = false;
     float lastSpeedMultiValue = 1.0f;
 
     // This tracks one-shot NUMPAD 4 presses.
@@ -893,6 +904,9 @@ int main()
 
     // This tracks one-shot F3 presses.
     bool lastNoDamageFlinchPress = false;
+
+    // This tracks one-shot F4 presses.
+    bool lastVisibleTargetsPress = false;
 
     // The menu shows No Damage Flinch's status, which can change on its own
     // (for example from "waiting for first hit" to "ON").
@@ -924,6 +938,7 @@ int main()
         espEnabled,
         balanceEnabled,
         noDamageFlinch.GetStatusText(),
+        visibleTargetsEnabled,
         menuNotice);
 
     // This is the trainer's main update loop.
@@ -1087,6 +1102,25 @@ int main()
         noDamageFlinch.Update(
             hProcess,
             noDamageFlinchEnabled);
+
+        // F4 toggles Visible Targets Only once per physical key press.
+        const bool visibleTargetsPress =
+            (GetAsyncKeyState(VK_F4) &
+                0x8000) != 0;
+
+        if (visibleTargetsPress &&
+            !lastVisibleTargetsPress)
+        {
+            visibleTargetsEnabled =
+                !visibleTargetsEnabled;
+        }
+
+        lastVisibleTargetsPress =
+            visibleTargetsPress;
+
+        // The ESP system applies the filter when it chooses the aim target.
+        esp.SetVisibleTargetsOnly(
+            visibleTargetsEnabled);
 
         // NUMPAD 1 toggles health.
         if (GetAsyncKeyState(VK_NUMPAD1) &
@@ -1953,6 +1987,7 @@ int main()
             weaponBobbingEnabled != lastWeaponBobbingState ||
             speedMultiValue != lastSpeedMultiValue ||
             espEnabled != lastEspState ||
+            visibleTargetsEnabled != lastVisibleTargetsState ||
             noDamageFlinch.GetStatus() != lastNoDamageFlinchStatus)
         {
             PrintMenu(
@@ -1967,6 +2002,7 @@ int main()
                 espEnabled,
                 balanceEnabled,
                 noDamageFlinch.GetStatusText(),
+                visibleTargetsEnabled,
                 menuNotice);
 
             lastHealthState =
@@ -1998,6 +2034,9 @@ int main()
 
             lastEspState =
                 espEnabled;
+
+            lastVisibleTargetsState =
+                visibleTargetsEnabled;
 
             lastNoDamageFlinchStatus =
                 noDamageFlinch.GetStatus();

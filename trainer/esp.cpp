@@ -1,6 +1,9 @@
 #include "esp.h"
 
+#include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <iostream>
 #include <vector>
@@ -38,6 +41,19 @@ namespace
     // World coordinates beyond this are treated as corrupt data.
     constexpr float kMaximumWorldCoordinate = 100000.0f;
 
+    // Ravenfield's line-of-sight rays are slightly jittered, so an enemy at the
+    // edge of cover can flicker between visible and blocked several times a
+    // second. An enemy that read visible within this window is still treated
+    // as visible. After this much continuous blockage it is dropped.
+    constexpr std::chrono::milliseconds kVisibilityGracePeriod{ 150 };
+
+    // Grace entries for Actors not seen alive in the Actor list for this long
+    // are discarded, so stale state never carries over to a new Actor.
+    constexpr std::chrono::milliseconds kVisibilityGraceForgetAfter{ 2000 };
+
+    // The live matrix is 64 x 64. This larger limit only rejects corrupt dimensions.
+    constexpr std::uint32_t kMaximumVisibilityMatrixDimension = 1024;
+
     // Claude verified unit quaternions in the live hierarchy.
     // These bounds allow a little floating-point variation.
     constexpr float kMinimumQuaternionNormSquared = 0.81f;
@@ -63,6 +79,24 @@ namespace
     static_assert(
         sizeof(HeadArraySlice) == 0x28,
         "HeadArraySlice must match the verified Mono array layout.");
+
+    // This represents the bounds block of a managed two-dimensional array.
+    //
+    // Each dimension stores a uint32 length followed by an int32 lower bound.
+    struct ManagedArrayBounds2D
+    {
+        std::uint32_t dim0Length = 0;
+        std::int32_t dim0LowerBound = 0;
+        std::uint32_t dim1Length = 0;
+        std::int32_t dim1LowerBound = 0;
+    };
+
+    static_assert(
+        offsetof(ManagedArrayBounds2D, dim0Length) == GameOffsets::MANAGED_2D_ARRAY_BOUND_DIM0_LENGTH &&
+        offsetof(ManagedArrayBounds2D, dim0LowerBound) == GameOffsets::MANAGED_2D_ARRAY_BOUND_DIM0_LOWER_BOUND &&
+        offsetof(ManagedArrayBounds2D, dim1Length) == GameOffsets::MANAGED_2D_ARRAY_BOUND_DIM1_LENGTH &&
+        offsetof(ManagedArrayBounds2D, dim1LowerBound) == GameOffsets::MANAGED_2D_ARRAY_BOUND_DIM1_LOWER_BOUND,
+        "ManagedArrayBounds2D must match the verified Mono bounds layout.");
 
 #pragma pack(push, 1)
 
@@ -315,6 +349,357 @@ bool EspSystem::GetClosestAimTarget(Vec2& outTarget) const
     return true;
 }
 
+void EspSystem::SetVisibleTargetsOnly(bool enabled)
+{
+    visibleTargetsOnly_ =
+        enabled;
+}
+
+bool EspSystem::ReadVisibilityMatrixSnapshot(
+    uintptr_t actorManager,
+    uintptr_t localActor,
+    int localTeam,
+    VisibilityMatrixSnapshot& outSnapshot) const
+{
+    outSnapshot = {};
+
+    // Only teams 0 and 1 exist in the matrix. Anything else fails closed.
+    if (localTeam != GameOffsets::VISIBILITY_MATRIX_ROW_TEAM &&
+        localTeam != GameOffsets::VISIBILITY_MATRIX_COLUMN_TEAM)
+    {
+        return false;
+    }
+
+    // ActorManager + 0x150 points to bool[,] actorsCanSeeEachOther.
+    //
+    // It is reread every frame because Ravenfield reallocates the array
+    // when the number of Actors changes.
+    uintptr_t matrix = 0;
+
+    if (!mem::Read(
+        hProcess_,
+        actorManager + GameOffsets::ACTOR_MANAGER_VISIBILITY_MATRIX,
+        matrix) ||
+        matrix == 0)
+    {
+        return false;
+    }
+
+    uintptr_t boundsPointer = 0;
+
+    if (!mem::Read(
+        hProcess_,
+        matrix + GameOffsets::MANAGED_2D_ARRAY_BOUNDS,
+        boundsPointer) ||
+        boundsPointer == 0)
+    {
+        return false;
+    }
+
+    ManagedArrayBounds2D bounds{};
+
+    if (!mem::Read(
+        hProcess_,
+        boundsPointer,
+        bounds))
+    {
+        return false;
+    }
+
+    // Both dimensions must be sane and zero-based.
+    if (bounds.dim0Length == 0 ||
+        bounds.dim1Length == 0 ||
+        bounds.dim0Length > kMaximumVisibilityMatrixDimension ||
+        bounds.dim1Length > kMaximumVisibilityMatrixDimension ||
+        bounds.dim0LowerBound != 0 ||
+        bounds.dim1LowerBound != 0)
+    {
+        return false;
+    }
+
+    // The array's total element count must equal rows * columns. This confirms
+    // the bounds pointer really belongs to this array.
+    std::uint32_t totalLength = 0;
+
+    if (!mem::Read(
+        hProcess_,
+        matrix + GameOffsets::MANAGED_2D_ARRAY_TOTAL_LENGTH,
+        totalLength) ||
+        static_cast<std::uint64_t>(totalLength) !=
+        static_cast<std::uint64_t>(bounds.dim0Length) * bounds.dim1Length)
+    {
+        return false;
+    }
+
+    // The local player's own index in the matrix.
+    int localTeamActorIndex = -1;
+
+    if (!mem::Read(
+        hProcess_,
+        localActor + GameOffsets::ACTOR_TEAM_ACTOR_INDEX,
+        localTeamActorIndex) ||
+        localTeamActorIndex < 0)
+    {
+        return false;
+    }
+
+    // Team 0 Actors index rows; team 1 Actors index columns.
+    const std::uint32_t localDimension =
+        localTeam == GameOffsets::VISIBILITY_MATRIX_ROW_TEAM
+        ? bounds.dim0Length
+        : bounds.dim1Length;
+
+    if (static_cast<std::uint32_t>(localTeamActorIndex) >= localDimension)
+    {
+        return false;
+    }
+
+    outSnapshot.data =
+        matrix + GameOffsets::MANAGED_2D_ARRAY_DATA;
+
+    outSnapshot.rowCount =
+        bounds.dim0Length;
+
+    outSnapshot.columnCount =
+        bounds.dim1Length;
+
+    outSnapshot.localTeam =
+        localTeam;
+
+    outSnapshot.localTeamActorIndex =
+        localTeamActorIndex;
+
+    return true;
+}
+
+bool EspSystem::ReadMatrixVisibility(
+    const VisibilityMatrixSnapshot& snapshot,
+    uintptr_t enemyActor,
+    int enemyTeam,
+    bool& outVisible) const
+{
+    outVisible = false;
+
+    if (snapshot.data == 0 ||
+        enemyActor == 0)
+    {
+        return false;
+    }
+
+    // The matrix only relates team 0 to team 1, so the enemy must be on the
+    // other one of those two teams.
+    const bool localIsRowTeam =
+        snapshot.localTeam == GameOffsets::VISIBILITY_MATRIX_ROW_TEAM;
+
+    const int expectedEnemyTeam =
+        localIsRowTeam
+        ? GameOffsets::VISIBILITY_MATRIX_COLUMN_TEAM
+        : GameOffsets::VISIBILITY_MATRIX_ROW_TEAM;
+
+    if (enemyTeam != expectedEnemyTeam)
+    {
+        return false;
+    }
+
+    int enemyTeamActorIndex = -1;
+
+    if (!mem::Read(
+        hProcess_,
+        enemyActor + GameOffsets::ACTOR_TEAM_ACTOR_INDEX,
+        enemyTeamActorIndex) ||
+        enemyTeamActorIndex < 0)
+    {
+        return false;
+    }
+
+    // If the local player is on team 0:
+    //     row = player, column = enemy
+    // If the local player is on team 1:
+    //     row = enemy, column = player
+    const std::uint32_t row =
+        static_cast<std::uint32_t>(
+            localIsRowTeam
+            ? snapshot.localTeamActorIndex
+            : enemyTeamActorIndex);
+
+    const std::uint32_t column =
+        static_cast<std::uint32_t>(
+            localIsRowTeam
+            ? enemyTeamActorIndex
+            : snapshot.localTeamActorIndex);
+
+    if (row >= snapshot.rowCount ||
+        column >= snapshot.columnCount)
+    {
+        return false;
+    }
+
+    // Both dimensions are capped at kMaximumVisibilityMatrixDimension, so
+    // this index cannot overflow and stays inside the array.
+    const uintptr_t entryIndex =
+        static_cast<uintptr_t>(row) * snapshot.columnCount +
+        column;
+
+    std::uint8_t visible = 0;
+
+    if (!mem::Read(
+        hProcess_,
+        snapshot.data + entryIndex,
+        visible))
+    {
+        return false;
+    }
+
+    // 1 = visible, 0 = blocked.
+    outVisible =
+        visible == 1;
+
+    return true;
+}
+
+bool EspSystem::IsActorVisible(
+    const VisibilityMatrixSnapshot& snapshot,
+    uintptr_t actor,
+    int team,
+    Clock::time_point now)
+{
+    bool visibleNow = false;
+
+    // A failed or out-of-range read is treated as blocked, and the grace
+    // period is not applied to it.
+    if (!ReadMatrixVisibility(
+        snapshot,
+        actor,
+        team,
+        visibleNow))
+    {
+        return false;
+    }
+
+    if (visibleNow)
+    {
+        VisibilityGraceEntry& entry =
+            visibilityGrace_[actor];
+
+        entry.lastVisible = now;
+        entry.lastSeen = now;
+
+        return true;
+    }
+
+    // Blocked this frame. If it was visible very recently, this is most likely
+    // edge-of-cover flicker, so keep treating it as visible briefly.
+    const auto entry =
+        visibilityGrace_.find(actor);
+
+    if (entry == visibilityGrace_.end())
+    {
+        return false;
+    }
+
+    return now - entry->second.lastVisible <= kVisibilityGracePeriod;
+}
+
+void EspSystem::SelectAimTarget()
+{
+    if (aimCandidates_.empty())
+    {
+        return;
+    }
+
+    // Nearest to the crosshair first.
+    std::sort(
+        aimCandidates_.begin(),
+        aimCandidates_.end(),
+        [](const AimCandidate& a, const AimCandidate& b)
+        {
+            return a.distanceSquared < b.distanceSquared;
+        });
+
+    // With Visible Targets Only off, the original behavior applies:
+    // the enemy closest to the crosshair is the target.
+    if (!visibleTargetsOnly_)
+    {
+        closestAimTarget_ =
+            aimCandidates_.front().screenPosition;
+
+        hasClosestAimTarget_ =
+            true;
+
+        return;
+    }
+
+    // Visibility was already checked for every on-screen enemy while the
+    // ESP dots were collected. The first visible candidate in sorted order
+    // becomes the target; blocked candidates in front of it are skipped.
+    // If none is visible (or the matrix could not be read), no target is set.
+    for (const AimCandidate& candidate :
+        aimCandidates_)
+    {
+        if (candidate.visible)
+        {
+            closestAimTarget_ =
+                candidate.screenPosition;
+
+            hasClosestAimTarget_ =
+                true;
+
+            return;
+        }
+    }
+}
+
+void EspSystem::PruneVisibilityGrace(
+    Clock::time_point now)
+{
+    // Actors that left the Actor list, died, or have not been seen recently
+    // stop refreshing lastSeen and are removed here.
+    for (auto it = visibilityGrace_.begin();
+        it != visibilityGrace_.end();)
+    {
+        if (now - it->second.lastSeen > kVisibilityGraceForgetAfter)
+        {
+            it = visibilityGrace_.erase(it);
+        }
+        else
+        {
+            ++it;
+        }
+    }
+}
+
+bool EspSystem::IsActorRenderingRagdoll(
+    uintptr_t actor) const
+{
+    // Actor +0x28 points to its ActiveRaggy ragdoll controller.
+    uintptr_t ragdoll = 0;
+
+    if (!mem::Read(
+        hProcess_,
+        actor + GameOffsets::ACTOR_RAGDOLL,
+        ragdoll) ||
+        ragdoll == 0)
+    {
+        // Without a readable ragdoll controller, the animated skeleton is used.
+        return false;
+    }
+
+    // ActiveRaggy +0xB0 is its State. Anything other than "animated" means
+    // the ragdoll transforms are what is being drawn.
+    int state =
+        GameOffsets::ACTIVE_RAGGY_STATE_ANIMATED;
+
+    if (!mem::Read(
+        hProcess_,
+        ragdoll + GameOffsets::ACTIVE_RAGGY_STATE,
+        state))
+    {
+        return false;
+    }
+
+    return state != GameOffsets::ACTIVE_RAGGY_STATE_ANIMATED;
+}
+
 bool EspSystem::GetActorHeadPosition(
     uintptr_t actor,
     Vec3& outHeadPosition) const
@@ -326,26 +711,36 @@ bool EspSystem::GetActorHeadPosition(
         return false;
     }
 
-    // Actor +0xF8 points to Transform[] animatedBones.
-    uintptr_t animatedBones = 0;
+    // Normally the visible body follows Actor +0xF8 (animatedBones).
+    //
+    // While the Actor is knocked down or getting back up, Ravenfield renders
+    // the ragdoll instead, and the animated skeleton keeps floating where the
+    // animation left it. In that case the head is read from Actor +0x100
+    // (ragdollBones) so the dot stays on the body that is actually drawn.
+    const uintptr_t boneArrayOffset =
+        IsActorRenderingRagdoll(actor)
+        ? GameOffsets::ACTOR_RAGDOLL_BONES
+        : GameOffsets::ACTOR_ANIMATED_BONES;
+
+    uintptr_t boneArray = 0;
 
     if (!mem::Read(
         hProcess_,
-        actor + GameOffsets::ACTOR_ANIMATED_BONES,
-        animatedBones) ||
-        animatedBones == 0)
+        actor + boneArrayOffset,
+        boneArray) ||
+        boneArray == 0)
     {
         return false;
     }
 
     // Read the array length and elements 0 through 3 together.
     //
-    // Element 3 is Bone.004, the validated animated Head.
+    // Element 3 is the Head in both animatedBones (Bone.004) and ragdollBones.
     HeadArraySlice arraySlice{};
 
     if (!ReadRemoteBuffer(
         hProcess_,
-        animatedBones + GameOffsets::MANAGED_ARRAY_LENGTH,
+        boneArray + GameOffsets::MANAGED_ARRAY_LENGTH,
         &arraySlice,
         sizeof(arraySlice)))
     {
@@ -735,14 +1130,16 @@ bool EspSystem::CollectEnemyDots(
     uintptr_t actorManager,
     int clientWidth,
     int clientHeight,
-    std::vector<Vec2>& outDots)
+    std::vector<EspDot>& outDots)
 {
     // This clears last frame's dots.
     outDots.clear();
 
-    // Every new scan begins without an aim target.
+    // Every new scan begins without an aim target or aim candidates.
     hasClosestAimTarget_ =
         false;
+
+    aimCandidates_.clear();
 
     // This calculates the screen-space center where Ravenfield's crosshair normally sits.
     const float centerX =
@@ -757,10 +1154,6 @@ bool EspSystem::CollectEnemyDots(
     const float aimFovRadiusSquared =
         kAimbotFovRadius *
         kAimbotFovRadius;
-
-    // The best target begins at the maximum allowed distance from the crosshair.
-    float closestDistanceSquared =
-        aimFovRadiusSquared;
 
     // This prevents processing if ActorManager is unavailable.
     if (actorManager == 0)
@@ -779,6 +1172,24 @@ bool EspSystem::CollectEnemyDots(
     {
         return false;
     }
+
+    // A new ActorManager (map reload) or a new local Actor means every
+    // remembered visibility timestamp belongs to an old match.
+    if (actorManager != lastActorManager_ ||
+        localActor != lastLocalActor_)
+    {
+        visibilityGrace_.clear();
+
+        lastActorManager_ =
+            actorManager;
+
+        lastLocalActor_ =
+            localActor;
+    }
+
+    // This monotonic time drives the visibility grace period.
+    const Clock::time_point steadyNow =
+        Clock::now();
 
     // This reads the local player's current team.
     int localTeam = 0;
@@ -950,6 +1361,19 @@ bool EspSystem::CollectEnemyDots(
         return false;
     }
 
+    // With Visible Targets Only enabled, the visibility matrix is read once
+    // for the whole frame. If it cannot be read, every enemy counts as
+    // blocked: dots stay red and no aim target is selected.
+    VisibilityMatrixSnapshot visibilitySnapshot{};
+
+    const bool haveVisibility =
+        visibleTargetsOnly_ &&
+        ReadVisibilityMatrixSnapshot(
+            actorManager,
+            localActor,
+            localTeam,
+            visibilitySnapshot);
+
     // This gets the current time for optional rate-limited debugging.
     const ULONGLONG now =
         GetTickCount64();
@@ -1050,7 +1474,21 @@ bool EspSystem::CollectEnemyDots(
         if (!std::isfinite(health) ||
             health <= 0.0f)
         {
+            // A dead Actor must never inherit visibility grace when it respawns.
+            visibilityGrace_.erase(
+                actor);
+
             continue;
+        }
+
+        // Living enemies still in the Actor list keep their grace entry alive.
+        const auto graceEntry =
+            visibilityGrace_.find(actor);
+
+        if (graceEntry != visibilityGrace_.end())
+        {
+            graceEntry->second.lastSeen =
+                steadyNow;
         }
 
         // This calculates the real animated Head position from animatedBones[3].
@@ -1142,9 +1580,28 @@ bool EspSystem::CollectEnemyDots(
             continue;
         }
 
-        // This sends the real Head position to the overlay.
+        // This checks Ravenfield's line-of-sight table for every on-screen
+        // enemy (including the visibility grace period) so the dot color and
+        // the aim target use the same result.
+        const bool visible =
+            haveVisibility &&
+            IsActorVisible(
+                visibilitySnapshot,
+                actor,
+                actorTeam,
+                steadyNow);
+
+        // This sends the real Head position to the overlay, colored by visibility.
+        EspDot dot{};
+
+        dot.position =
+            screenPosition;
+
+        dot.visible =
+            visible;
+
         outDots.push_back(
-            screenPosition);
+            dot);
 
         // This calculates the horizontal distance from the crosshair to this enemy.
         const float deltaX =
@@ -1161,20 +1618,39 @@ bool EspSystem::CollectEnemyDots(
             deltaX * deltaX +
             deltaY * deltaY;
 
-        // This enemy becomes the aim target only if its real Head is inside the
-        // aim FOV and closer to the crosshair than every previously examined enemy.
-        if (distanceSquared <= closestDistanceSquared)
+        // Enemies whose real Head is inside the aim FOV become aim candidates.
+        // The target is chosen after the loop, nearest to the crosshair first.
+        if (distanceSquared <= aimFovRadiusSquared)
         {
-            closestDistanceSquared =
-                distanceSquared;
+            AimCandidate candidate{};
 
-            closestAimTarget_ =
+            candidate.actor =
+                actor;
+
+            candidate.team =
+                actorTeam;
+
+            candidate.screenPosition =
                 screenPosition;
 
-            hasClosestAimTarget_ =
-                true;
+            candidate.distanceSquared =
+                distanceSquared;
+
+            candidate.visible =
+                visible;
+
+            aimCandidates_.push_back(
+                candidate);
         }
     }
+
+    // This picks the closest candidate, or with Visible Targets Only enabled,
+    // the closest candidate that Ravenfield reports as visible.
+    SelectAimTarget();
+
+    // This drops grace state for Actors that are no longer around.
+    PruneVisibilityGrace(
+        steadyNow);
 
     // This updates the debug timer.
     if (shouldPrintDebug)

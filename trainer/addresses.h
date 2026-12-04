@@ -208,6 +208,63 @@ namespace GameOffsets
     // Actor + 0x2EC stores cachedPosition as a Vector3.
     inline constexpr uintptr_t ACTOR_CACHED_POSITION = 0x2EC;
 
+    // Actor + 0x28 points to the Actor's ActiveRaggy ragdoll controller.
+    inline constexpr uintptr_t ACTOR_RAGDOLL = 0x28;
+
+    // Actor + 0x100 points to Transform[] ragdollBones.
+    //
+    // While an Actor is knocked down (or getting back up), the visible body
+    // follows these ragdoll physics bones instead of animatedBones. When the
+    // Actor is not ragdolled these bones are stale and must not be used.
+    inline constexpr uintptr_t ACTOR_RAGDOLL_BONES = 0x100;
+
+    // ActiveRaggy + 0xB0 stores its State enum.
+    //
+    // 0 = animated. Any other value means Ravenfield is rendering the ragdoll
+    // transforms (ActiveRaggy.IsRenderingRagdollTransforms() is "state != 0").
+    inline constexpr uintptr_t ACTIVE_RAGGY_STATE = 0xB0;
+    inline constexpr int ACTIVE_RAGGY_STATE_ANIMATED = 0;
+
+    // Actor + 0x120 stores teamActorIndex, the Actor's index within its own team.
+    // It is the row/column index used by ActorManager's visibility matrix.
+    inline constexpr uintptr_t ACTOR_TEAM_ACTOR_INDEX = 0x120;
+
+    // Actor + 0x138 stores the Actor's "dead" flag.
+    inline constexpr uintptr_t ACTOR_DEAD = 0x138;
+
+    // ActorManager + 0x150 points to bool[,] actorsCanSeeEachOther.
+    //
+    // Ravenfield's own AI line-of-sight table. Rows are team 0 Actors and
+    // columns are team 1 Actors, both indexed by teamActorIndex. The game
+    // refreshes it continuously with Physics.Linecast between the two Actors'
+    // eye positions, and stores false for any pair containing a dead Actor.
+    inline constexpr uintptr_t ACTOR_MANAGER_VISIBILITY_MATRIX = 0x150;
+
+    // ActorManager + 0x170 points to float[,] actorsDistance, using the same
+    // row/column order as the visibility matrix. Not currently used.
+    inline constexpr uintptr_t ACTOR_MANAGER_DISTANCE_MATRIX = 0x170;
+
+    // The visibility matrix stores team 0 on its rows and team 1 on its columns.
+    // Any other team value is not part of the matrix.
+    inline constexpr int VISIBILITY_MATRIX_ROW_TEAM = 0;
+    inline constexpr int VISIBILITY_MATRIX_COLUMN_TEAM = 1;
+
+    // Managed multidimensional arrays (such as bool[,]) use this layout:
+    //
+    // array + 0x10 = pointer to the per-dimension bounds
+    // array + 0x18 = total element count
+    // array + 0x20 = first element, stored row-major
+    inline constexpr uintptr_t MANAGED_2D_ARRAY_BOUNDS = 0x10;
+    inline constexpr uintptr_t MANAGED_2D_ARRAY_TOTAL_LENGTH = 0x18;
+    inline constexpr uintptr_t MANAGED_2D_ARRAY_DATA = 0x20;
+
+    // Each dimension's bounds entry is a uint32 length followed by an
+    // int32 lower bound, so dimension 1 begins 8 bytes after dimension 0.
+    inline constexpr uintptr_t MANAGED_2D_ARRAY_BOUND_DIM0_LENGTH = 0x00;
+    inline constexpr uintptr_t MANAGED_2D_ARRAY_BOUND_DIM0_LOWER_BOUND = 0x04;
+    inline constexpr uintptr_t MANAGED_2D_ARRAY_BOUND_DIM1_LENGTH = 0x08;
+    inline constexpr uintptr_t MANAGED_2D_ARRAY_BOUND_DIM1_LOWER_BOUND = 0x0C;
+
     // Controller + 0x40 points to fpParent.
     inline constexpr uintptr_t CONTROLLER_FP_PARENT = 0x40;
 
@@ -300,6 +357,9 @@ namespace UnityTransformOffsets
 namespace RavenfieldBoneIndices
 {
     // Bone.004 is the live animated head.
+    //
+    // Index 3 is also the head in Actor.ragdollBones: its Transform is the
+    // one Actor.headRigidbody is attached to.
     inline constexpr std::uint64_t HEAD = 3;
 }
 
