@@ -226,9 +226,9 @@ namespace
         bool ammoReserveEnabled = false;
         bool noRecoilEnabled = false;
         bool overHeatEnabled = false;
-        bool weaponBobbingEnabled = false;
-        bool centeredAimEnabled = false;
-        const char* centeredAimText = "OFF";
+        // True while the trainer removes weapon bob, look sway and pitch tilt.
+        bool weaponBobbingRemoved = false;
+        const char* weaponBobbingText = "ON";
 
         // Aim / Visual page.
         bool visibleTargetsEnabled = false;
@@ -280,18 +280,6 @@ namespace
         PrintRule('=');
 
         std::cout
-            << std::endl;
-    }
-
-    // This prints a group heading such as "VITALITY" with a short underline.
-    void PrintSectionHeading(const char* heading)
-    {
-        std::cout
-            << "  "
-            << heading
-            << std::endl
-            << "  "
-            << std::string(46, '-')
             << std::endl;
     }
 
@@ -355,8 +343,7 @@ namespace
             static_cast<int>(view.ammoReserveEnabled) +
             static_cast<int>(view.noRecoilEnabled) +
             static_cast<int>(view.overHeatEnabled) +
-            static_cast<int>(view.weaponBobbingEnabled) +
-            static_cast<int>(view.centeredAimEnabled);
+            static_cast<int>(view.weaponBobbingRemoved);
     }
 
     int CountAimVisualEnabled(const MenuView& view)
@@ -425,22 +412,11 @@ namespace
     {
         PrintPageHeader("PLAYER");
 
-        PrintSectionHeading("VITALITY");
         PrintFeatureLine("[NUMPAD 1]", "Health", OnOff(view.healthEnabled));
         PrintFeatureLine("[NUMPAD 2]", "Infinite Balance", OnOff(view.balanceEnabled));
         PrintFeatureLine("[NUMPAD 3]", "No Damage Flinch", view.noDamageFlinchText);
-
-        std::cout
-            << std::endl;
-
-        PrintSectionHeading("MOVEMENT");
         PrintFeatureLine("[NUMPAD 4]", "Speed Multiplier", FormatSpeed(view.speedMultiValue));
         PrintFeatureLine("[NUMPAD 5]", "Raise Y-Axis", "+0.125");
-
-        std::cout
-            << std::endl;
-
-        PrintSectionHeading("PLAYER BEHAVIOR");
         PrintFeatureLine("[NUMPAD 6]", "Ignore Player", OnOff(view.ignorePlayerEnabled));
 
         PrintSectionFooter();
@@ -450,23 +426,11 @@ namespace
     {
         PrintPageHeader("WEAPON");
 
-        PrintSectionHeading("AMMUNITION");
         PrintFeatureLine("[NUMPAD 1]", "Ammo", OnOff(view.ammoEnabled));
         PrintFeatureLine("[NUMPAD 2]", "Ammo Reserve", OnOff(view.ammoReserveEnabled));
-
-        std::cout
-            << std::endl;
-
-        PrintSectionHeading("WEAPON BEHAVIOR");
         PrintFeatureLine("[NUMPAD 3]", "No Recoil", OnOff(view.noRecoilEnabled));
         PrintFeatureLine("[NUMPAD 4]", "No OverHeat", OnOff(view.overHeatEnabled));
-        PrintFeatureLine("[NUMPAD 5]", "Disable Weapon Bobbing", OnOff(view.weaponBobbingEnabled));
-
-        std::cout
-            << std::endl;
-
-        PrintSectionHeading("AIM ALIGNMENT");
-        PrintFeatureLine("[NUMPAD 6]", "Centered Aim", view.centeredAimText);
+        PrintFeatureLine("[NUMPAD 5]", "Weapon Bobbing", view.weaponBobbingText);
 
         PrintSectionFooter();
     }
@@ -475,15 +439,14 @@ namespace
     {
         PrintPageHeader("AIM / VISUAL");
 
-        PrintSectionHeading("AIM ASSIST");
-        PrintFeatureLine("", "Aim Assist", "HOLD [LEFT ALT]");
         PrintFeatureLine("[NUMPAD 1]", "Visible Targets Only", OnOff(view.visibleTargetsEnabled));
-
-        std::cout
-            << std::endl;
-
-        PrintSectionHeading("VISUALS");
         PrintFeatureLine("[NUMPAD 2]", "Bot Dot ESP", OnOff(view.espEnabled));
+
+        // Aim Assist has no toggle, so it is shown as a hint under the list.
+        std::cout
+            << std::endl
+            << "  Hold [LEFT ALT] to activate Aim Assist"
+            << std::endl;
 
         PrintSectionFooter();
     }
@@ -1135,7 +1098,16 @@ int main()
     bool noRecoilEnabled = false;
     bool overHeatEnabled = false;
     bool ignorePlayerEnabled = false;
-    bool weaponBobbingEnabled = false;
+
+    // Weapon -> Weapon Bobbing.
+    //
+    // The menu shows "Weapon Bobbing: ON" for the game's normal behavior.
+    // Turning it OFF sets this to true, which removes all three weapon
+    // movement effects together:
+    //   - walk / sprint / prone bob (the bob multipliers)
+    //   - look sway (rotationSpring limits, via CenteredAim)
+    //   - pitch tilt (LateUpdate's hip-fire extraPitch target, via CenteredAim)
+    bool weaponBobbingRemoved = false;
 
     // Aim / Visual -> Bot Dot ESP controls only whether the red/green dots are displayed.
     bool espEnabled = false;
@@ -1149,10 +1121,8 @@ int main()
     // Aim / Visual -> Visible Targets Only, for the Left Alt aim assist.
     bool visibleTargetsEnabled = false;
 
-    // Weapon -> Centered Aim.
-    bool centeredAimEnabled = false;
-
-    // This owns the LateUpdate pitch patch and the rotationSpring limits.
+    // This owns the LateUpdate pitch patch and the rotationSpring limits,
+    // which are part of Weapon Bobbing.
     CenteredAim centeredAim;
 
     // These maps preserve the original recoil values for every object
@@ -1592,14 +1562,17 @@ int main()
             }
         };
 
-    // Weapon -> Disable Weapon Bobbing.
+    // Weapon -> Weapon Bobbing.
+    //
+    // This writes the bob multipliers immediately. The sway and pitch-tilt
+    // parts are applied/restored by centeredAim.Update() every loop.
     auto toggleWeaponBobbing =
         [&]()
         {
-            weaponBobbingEnabled =
-                !weaponBobbingEnabled;
+            weaponBobbingRemoved =
+                !weaponBobbingRemoved;
 
-            if (weaponBobbingEnabled)
+            if (weaponBobbingRemoved)
             {
                 float bobValue =
                     0.0f;
@@ -1659,16 +1632,6 @@ int main()
             }
         };
 
-    // Weapon -> Centered Aim.
-    //
-    // The patch itself is applied/restored by centeredAim.Update() every loop.
-    auto toggleCenteredAim =
-        [&]()
-        {
-            centeredAimEnabled =
-                !centeredAimEnabled;
-        };
-
     // Aim / Visual -> Visible Targets Only.
     auto toggleVisibleTargets =
         [&]()
@@ -1718,7 +1681,7 @@ int main()
         toggleNoRecoil,        // NUMPAD 3
         toggleOverHeat,        // NUMPAD 4
         toggleWeaponBobbing,   // NUMPAD 5
-        toggleCenteredAim      // NUMPAD 6
+        nullptr
     };
 
     const PageActions aimVisualActions = {
@@ -1768,9 +1731,26 @@ int main()
             view.ammoReserveEnabled = ammoReserveEnabled;
             view.noRecoilEnabled = noRecoilEnabled;
             view.overHeatEnabled = overHeatEnabled;
-            view.weaponBobbingEnabled = weaponBobbingEnabled;
-            view.centeredAimEnabled = centeredAimEnabled;
-            view.centeredAimText = centeredAim.GetStatusText();
+            view.weaponBobbingRemoved = weaponBobbingRemoved;
+
+            // "ON" is the game's normal bobbing. While removed, the text also
+            // reports whether the sway/pitch part has been applied yet.
+            if (!weaponBobbingRemoved)
+            {
+                view.weaponBobbingText = "ON";
+            }
+            else if (centeredAim.GetStatus() == CenteredAim::Status::Waiting)
+            {
+                view.weaponBobbingText = "OFF (sway fix waiting for match)";
+            }
+            else if (centeredAim.GetStatus() == CenteredAim::Status::Failed)
+            {
+                view.weaponBobbingText = "OFF (pitch fix failed)";
+            }
+            else
+            {
+                view.weaponBobbingText = "OFF";
+            }
 
             view.visibleTargetsEnabled = visibleTargetsEnabled;
             view.espEnabled = espEnabled;
@@ -1870,17 +1850,17 @@ int main()
         esp.SetVisibleTargetsOnly(
             visibleTargetsEnabled);
 
-        // This patches/restores the LateUpdate pitch literal and keeps the
-        // current rotationSpring's limits at zero while enabled.
+        // While Weapon Bobbing is OFF, this patches the LateUpdate pitch
+        // literal and keeps the current rotationSpring's limits at zero.
         //
-        // ActorManager is only resolved while the feature is on. Turning it
-        // off restores everything Centered Aim changed.
+        // ActorManager is only resolved while bobbing is removed. Turning
+        // Weapon Bobbing back ON restores everything this changed.
         centeredAim.Update(
             hProcess,
-            centeredAimEnabled
+            weaponBobbingRemoved
             ? resolveActorManager()
             : 0,
-            centeredAimEnabled);
+            weaponBobbingRemoved);
 
         // This continuously re-resolves and enforces infinite health while enabled.
         if (healthEnabled)
@@ -2082,8 +2062,8 @@ int main()
                 nullptr);
         }
 
-        // This continuously keeps all three weapon-bobbing multipliers at zero.
-        if (weaponBobbingEnabled)
+        // While Weapon Bobbing is OFF, this keeps all three bob multipliers at zero.
+        if (weaponBobbingRemoved)
         {
             uintptr_t newWalkAddr =
                 ResolveAddress(
@@ -2369,7 +2349,7 @@ int main()
         noRecoilConfigurationBackups);
 
     // Put back LateUpdate's 0.1f pitch target and the rotationSpring limits
-    // if Centered Aim is active.
+    // if Weapon Bobbing was turned OFF.
     centeredAim.Restore(
         hProcess);
 
