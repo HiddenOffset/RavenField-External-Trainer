@@ -1,7 +1,10 @@
 // main.cpp defines the entry point to access RavenField.exe.
 
+#include <algorithm>
 #include <array>
 #include <cmath>
+#include <functional>
+#include <iomanip>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -189,136 +192,408 @@ void PrintWelcome()
         "cls");
 }
 
-void PrintMenu(
-    bool healthEnabled,
-    bool ammoEnabled,
-    bool ammoReserveEnabled,
-    bool noRecoilEnabled,
-    bool overHeatEnabled,
-    bool ignorePlayerEnabled,
-    bool weaponBobbingEnabled,
-    float speedMultiValue,
-    bool espEnabled,
-    bool balanceEnabled,
-    const char* noDamageFlinchText,
-    bool visibleTargetsEnabled,
-    const char* centeredAimText,
-    const std::string& notice)
+namespace
 {
-    // This clears the old menu before drawing the newest feature states.
-    system(
-        "cls");
+    // The trainer menu is split into pages. F1/F2/F3 open a section from
+    // anywhere; INSERT goes back to Main (or exits when already on Main).
+    enum class MenuPage
+    {
+        Main,
+        Player,
+        Weapon,
+        AimVisual
+    };
 
-    std::cout
-        << "============== version 1.6  ==========="
-        << std::endl;
+    // This is everything the menu displays.
+    //
+    // A fresh MenuView is built every loop and compared with the last one that
+    // was drawn. The console is only cleared and redrawn when something visible
+    // actually changed, so navigation never causes a constant "cls" flicker.
+    struct MenuView
+    {
+        MenuPage page = MenuPage::Main;
 
-    std::cout
-        << std::endl;
+        // Player page.
+        bool healthEnabled = false;
+        bool balanceEnabled = false;
+        bool noDamageFlinchEnabled = false;
+        const char* noDamageFlinchText = "OFF";
+        float speedMultiValue = 1.0f;
+        bool ignorePlayerEnabled = false;
 
-    std::cout
-        << "Features:"
-        << std::endl;
+        // Weapon page.
+        bool ammoEnabled = false;
+        bool ammoReserveEnabled = false;
+        bool noRecoilEnabled = false;
+        bool overHeatEnabled = false;
+        bool weaponBobbingEnabled = false;
+        bool centeredAimEnabled = false;
+        const char* centeredAimText = "OFF";
 
-    std::cout
-        << "[NUMPAD 1] Health: "
-        << (healthEnabled ? "ON" : "OFF")
-        << std::endl;
+        // Aim / Visual page.
+        bool visibleTargetsEnabled = false;
+        bool espEnabled = false;
 
-    std::cout
-        << "[NUMPAD 2] Ammo: "
-        << (ammoEnabled ? "ON" : "OFF")
-        << std::endl;
+        // Short-lived notice shown under the menu.
+        std::string notice;
 
-    std::cout
-        << "[NUMPAD 3] Ammo Reserve: "
-        << (ammoReserveEnabled ? "ON" : "OFF")
-        << std::endl;
+        bool operator==(const MenuView&) const = default;
+    };
 
-    std::cout
-        << "[NUMPAD 4] Raise Y-Axis by +0.125"
-        << std::endl;
+    // Every menu line is laid out on this width so values line up.
+    constexpr int kMenuWidth = 56;
 
-    std::cout
-        << "[NUMPAD 5] No Recoil: "
-        << (noRecoilEnabled ? "ON" : "OFF")
-        << std::endl;
+    // Feature names are padded to this width so ON/OFF values form a column.
+    constexpr int kFeatureNameWidth = 30;
 
-    std::cout
-        << "[NUMPAD 6] No OverHeat: "
-        << (overHeatEnabled ? "ON" : "OFF")
-        << std::endl;
+    const char* OnOff(bool enabled)
+    {
+        return enabled ? "ON" : "OFF";
+    }
 
-    std::cout
-        << "[NUMPAD 7] Ignore Player: "
-        << (ignorePlayerEnabled ? "ON" : "OFF")
-        << std::endl;
+    void PrintRule(char character)
+    {
+        std::cout
+            << std::string(kMenuWidth, character)
+            << std::endl;
+    }
 
-    std::cout
-        << "[NUMPAD 8] Disable Weapon Bobbing: "
-        << (weaponBobbingEnabled ? "ON" : "OFF")
-        << std::endl;
+    // This prints text centered on the menu width.
+    void PrintCentered(const std::string& text)
+    {
+        const int padding =
+            (std::max)(
+                0,
+                (kMenuWidth - static_cast<int>(text.size())) / 2);
 
-    std::cout
-        << "[NUMPAD 9] Speed Multiplier: "
-        << speedMultiValue
-        << "x"
-        << std::endl;
+        std::cout
+            << std::string(padding, ' ')
+            << text
+            << std::endl;
+    }
 
-    std::cout
-        << "[F1]       Bot Dot ESP: "
-        << (espEnabled ? "ON" : "OFF")
-        << std::endl;
+    // This prints a page title between two "=" rules.
+    void PrintPageHeader(const std::string& title)
+    {
+        PrintRule('=');
+        PrintCentered(title);
+        PrintRule('=');
 
-    // F2 controls the player's balance and maximum balance.
-    std::cout
-        << "[F2]       Infinite Balance: "
-        << (balanceEnabled ? "ON" : "OFF")
-        << std::endl;
+        std::cout
+            << std::endl;
+    }
 
-    // F3 removes the camera kick and gun shake caused by taking damage.
-    std::cout
-        << "[F3]       No Damage Flinch: "
-        << noDamageFlinchText
-        << std::endl;
+    // This prints a group heading such as "VITALITY" with a short underline.
+    void PrintSectionHeading(const char* heading)
+    {
+        std::cout
+            << "  "
+            << heading
+            << std::endl
+            << "  "
+            << std::string(46, '-')
+            << std::endl;
+    }
 
-    // F4 limits Left Alt aim assist to enemies Ravenfield reports as visible.
-    std::cout
-        << "[F4]       Visible Targets Only: "
-        << (visibleTargetsEnabled ? "ON" : "OFF")
-        << std::endl;
+    // This prints one feature row, for example:
+    //   [NUMPAD 1] Health                         OFF
+    void PrintFeatureLine(
+        const char* keyLabel,
+        const char* featureName,
+        const std::string& value)
+    {
+        std::cout
+            << "  "
+            << std::left
+            << std::setw(11)
+            << keyLabel
+            << std::setw(kFeatureNameWidth)
+            << featureName
+            << value
+            << std::right
+            << std::endl;
+    }
 
-    // F5 keeps the weapon muzzle (the real shot direction) on the screen center.
-    std::cout
-        << "[F5]       Centered Aim: "
-        << centeredAimText
-        << std::endl;
-
-    // Aim assist activates only while Left Alt is physically held.
-    std::cout
-        << "[LEFT ALT] Hold Aim Assist"
-        << std::endl;
-
-    std::cout
-        << "[INSERT]   Exit"
-        << std::endl;
-
-    std::cout
-        << std::endl;
-
-    std::cout
-        << "========================================"
-        << std::endl;
-
-    // Short-lived notices (for example "Resolved ActorManager") appear here
-    // and disappear when the menu is redrawn after they expire.
-    if (!notice.empty())
+    // This prints the shared bottom of every section page.
+    void PrintSectionFooter()
     {
         std::cout
             << std::endl
-            << notice
+            << "  [F1] Player   [F2] Weapon   [F3] Aim / Visual"
+            << std::endl
+            << "  [INSERT] Back to Main"
+            << std::endl;
+
+        PrintRule('=');
+    }
+
+    // This formats the speed multiplier as "1x", "2x" or "3x".
+    std::string FormatSpeed(float speedMultiValue)
+    {
+        return std::to_string(
+            static_cast<int>(
+                std::lround(speedMultiValue))) +
+            "x";
+    }
+
+    // These count how many features in each section are currently active,
+    // for the summary on the Main page.
+    int CountPlayerEnabled(const MenuView& view)
+    {
+        return
+            static_cast<int>(view.healthEnabled) +
+            static_cast<int>(view.balanceEnabled) +
+            static_cast<int>(view.noDamageFlinchEnabled) +
+            static_cast<int>(view.speedMultiValue > 1.0f) +
+            static_cast<int>(view.ignorePlayerEnabled);
+    }
+
+    int CountWeaponEnabled(const MenuView& view)
+    {
+        return
+            static_cast<int>(view.ammoEnabled) +
+            static_cast<int>(view.ammoReserveEnabled) +
+            static_cast<int>(view.noRecoilEnabled) +
+            static_cast<int>(view.overHeatEnabled) +
+            static_cast<int>(view.weaponBobbingEnabled) +
+            static_cast<int>(view.centeredAimEnabled);
+    }
+
+    int CountAimVisualEnabled(const MenuView& view)
+    {
+        return
+            static_cast<int>(view.visibleTargetsEnabled) +
+            static_cast<int>(view.espEnabled);
+    }
+
+    // This prints one Main-page category row with its enabled count.
+    void PrintCategoryLine(
+        const char* keyLabel,
+        const char* categoryName,
+        int enabledCount)
+    {
+        std::cout
+            << "  "
+            << std::left
+            << std::setw(6)
+            << keyLabel
+            << std::setw(28)
+            << categoryName;
+
+        if (enabledCount > 0)
+        {
+            std::cout
+                << enabledCount
+                << " enabled";
+        }
+
+        std::cout
+            << std::right
             << std::endl;
     }
+
+    void PrintMainPage(const MenuView& view)
+    {
+        PrintRule('=');
+        PrintCentered("Ravenfield Trainer EA40");
+        PrintCentered("version 1.7");
+        PrintRule('=');
+
+        std::cout
+            << std::endl;
+
+        PrintCategoryLine("[F1]", "Player", CountPlayerEnabled(view));
+        PrintCategoryLine("[F2]", "Weapon", CountWeaponEnabled(view));
+        PrintCategoryLine("[F3]", "Aim / Visual", CountAimVisualEnabled(view));
+
+        std::cout
+            << std::endl
+            << "  [INSERT] Exit"
+            << std::endl
+            << std::endl;
+
+        PrintRule('-');
+
+        std::cout
+            << "  Hold [LEFT ALT] to activate Aim Assist"
+            << std::endl;
+
+        PrintRule('=');
+    }
+
+    void PrintPlayerPage(const MenuView& view)
+    {
+        PrintPageHeader("PLAYER");
+
+        PrintSectionHeading("VITALITY");
+        PrintFeatureLine("[NUMPAD 1]", "Health", OnOff(view.healthEnabled));
+        PrintFeatureLine("[NUMPAD 2]", "Infinite Balance", OnOff(view.balanceEnabled));
+        PrintFeatureLine("[NUMPAD 3]", "No Damage Flinch", view.noDamageFlinchText);
+
+        std::cout
+            << std::endl;
+
+        PrintSectionHeading("MOVEMENT");
+        PrintFeatureLine("[NUMPAD 4]", "Speed Multiplier", FormatSpeed(view.speedMultiValue));
+        PrintFeatureLine("[NUMPAD 5]", "Raise Y-Axis", "+0.125");
+
+        std::cout
+            << std::endl;
+
+        PrintSectionHeading("PLAYER BEHAVIOR");
+        PrintFeatureLine("[NUMPAD 6]", "Ignore Player", OnOff(view.ignorePlayerEnabled));
+
+        PrintSectionFooter();
+    }
+
+    void PrintWeaponPage(const MenuView& view)
+    {
+        PrintPageHeader("WEAPON");
+
+        PrintSectionHeading("AMMUNITION");
+        PrintFeatureLine("[NUMPAD 1]", "Ammo", OnOff(view.ammoEnabled));
+        PrintFeatureLine("[NUMPAD 2]", "Ammo Reserve", OnOff(view.ammoReserveEnabled));
+
+        std::cout
+            << std::endl;
+
+        PrintSectionHeading("WEAPON BEHAVIOR");
+        PrintFeatureLine("[NUMPAD 3]", "No Recoil", OnOff(view.noRecoilEnabled));
+        PrintFeatureLine("[NUMPAD 4]", "No OverHeat", OnOff(view.overHeatEnabled));
+        PrintFeatureLine("[NUMPAD 5]", "Disable Weapon Bobbing", OnOff(view.weaponBobbingEnabled));
+
+        std::cout
+            << std::endl;
+
+        PrintSectionHeading("AIM ALIGNMENT");
+        PrintFeatureLine("[NUMPAD 6]", "Centered Aim", view.centeredAimText);
+
+        PrintSectionFooter();
+    }
+
+    void PrintAimVisualPage(const MenuView& view)
+    {
+        PrintPageHeader("AIM / VISUAL");
+
+        PrintSectionHeading("AIM ASSIST");
+        PrintFeatureLine("", "Aim Assist", "HOLD [LEFT ALT]");
+        PrintFeatureLine("[NUMPAD 1]", "Visible Targets Only", OnOff(view.visibleTargetsEnabled));
+
+        std::cout
+            << std::endl;
+
+        PrintSectionHeading("VISUALS");
+        PrintFeatureLine("[NUMPAD 2]", "Bot Dot ESP", OnOff(view.espEnabled));
+
+        PrintSectionFooter();
+    }
+
+    // This clears the console and draws the current page.
+    void PrintMenu(const MenuView& view)
+    {
+        system(
+            "cls");
+
+        switch (view.page)
+        {
+        case MenuPage::Main:
+            PrintMainPage(view);
+            break;
+        case MenuPage::Player:
+            PrintPlayerPage(view);
+            break;
+        case MenuPage::Weapon:
+            PrintWeaponPage(view);
+            break;
+        case MenuPage::AimVisual:
+            PrintAimVisualPage(view);
+            break;
+        }
+
+        // Short-lived notices (for example "Resolved ActorManager") appear here
+        // and disappear when the menu is redrawn after they expire.
+        if (!view.notice.empty())
+        {
+            std::cout
+                << std::endl
+                << "  "
+                << view.notice
+                << std::endl;
+        }
+    }
+
+    // This detects the moment a key goes down, so one physical press performs
+    // exactly one action no matter how long the key is held.
+    //
+    // Only the keys passed to the constructor are tracked. Update() must be
+    // called once per loop before any WasPressed() checks.
+    class KeyPressDetector
+    {
+    public:
+        explicit KeyPressDetector(std::initializer_list<int> virtualKeys)
+        {
+            for (const int virtualKey : virtualKeys)
+            {
+                TrackedKey key{};
+
+                key.virtualKey =
+                    virtualKey;
+
+                // Starting with the current state means a key that is already
+                // held when the trainer starts does not fire immediately.
+                key.isDown =
+                    IsKeyDown(virtualKey);
+
+                key.wasDown =
+                    key.isDown;
+
+                keys_.push_back(
+                    key);
+            }
+        }
+
+        // This reads the current state of every tracked key.
+        void Update()
+        {
+            for (TrackedKey& key : keys_)
+            {
+                key.wasDown =
+                    key.isDown;
+
+                key.isDown =
+                    IsKeyDown(key.virtualKey);
+            }
+        }
+
+        // This is true only on the loop where the key went from up to down.
+        bool WasPressed(int virtualKey) const
+        {
+            for (const TrackedKey& key : keys_)
+            {
+                if (key.virtualKey == virtualKey)
+                {
+                    return key.isDown && !key.wasDown;
+                }
+            }
+
+            return false;
+        }
+
+    private:
+        struct TrackedKey
+        {
+            int virtualKey = 0;
+            bool isDown = false;
+            bool wasDown = false;
+        };
+
+        static bool IsKeyDown(int virtualKey)
+        {
+            return (GetAsyncKeyState(virtualKey) & 0x8000) != 0;
+        }
+
+        std::vector<TrackedKey> keys_;
+    };
 }
 
 uintptr_t ResolveAddress(
@@ -862,19 +1137,19 @@ int main()
     bool ignorePlayerEnabled = false;
     bool weaponBobbingEnabled = false;
 
-    // F1 controls only whether the red ESP dots are displayed.
+    // Aim / Visual -> Bot Dot ESP controls only whether the red/green dots are displayed.
     bool espEnabled = false;
 
-    // F3 controls No Damage Flinch.
+    // Player -> No Damage Flinch.
     bool noDamageFlinchEnabled = false;
 
     // This owns the ReceivedDamage scan, patch, and restore.
     DamageFlinchPatch noDamageFlinch;
 
-    // F4 controls Visible Targets Only for the Left Alt aim assist.
+    // Aim / Visual -> Visible Targets Only, for the Left Alt aim assist.
     bool visibleTargetsEnabled = false;
 
-    // F5 controls Centered Aim.
+    // Weapon -> Centered Aim.
     bool centeredAimEnabled = false;
 
     // This owns the LateUpdate pitch patch and the rotationSpring limits.
@@ -888,53 +1163,6 @@ int main()
     std::unordered_map<uintptr_t, RecoilConfigurationBackup>
         noRecoilConfigurationBackups;
 
-    // These remember previous displayed states so the menu is not constantly redrawn.
-    bool lastHealthState = false;
-    bool lastBalanceState = false;
-    bool lastAmmoState = false;
-    bool lastAmmoReserveState = false;
-    bool lastNoRecoilState = false;
-    bool lastOverHeatState = false;
-    bool lastIgnorePlayerState = false;
-    bool lastWeaponBobbingState = false;
-    bool lastEspState = false;
-    bool lastVisibleTargetsState = false;
-    float lastSpeedMultiValue = 1.0f;
-
-    // This tracks one-shot NUMPAD 4 presses.
-    bool lastYAxisPress = false;
-
-    // This tracks one-shot NUMPAD 5 presses so No Recoil toggles only once per physical press.
-    bool lastNoRecoilPress = false;
-
-    // This tracks one-shot NUMPAD 9 presses.
-    bool lastSpeedPress = false;
-
-    // This tracks one-shot F1 presses.
-    bool lastEspPress = false;
-
-    // This tracks one-shot F2 presses.
-    bool lastBalancePress = false;
-
-    // This tracks one-shot F3 presses.
-    bool lastNoDamageFlinchPress = false;
-
-    // This tracks one-shot F4 presses.
-    bool lastVisibleTargetsPress = false;
-
-    // This tracks one-shot F5 presses.
-    bool lastCenteredAimPress = false;
-
-    // Centered Aim's menu status can change on its own (for example from
-    // "waiting for match" to "ON"), so it is tracked separately.
-    CenteredAim::Status lastCenteredAimStatus =
-        CenteredAim::Status::Off;
-
-    // The menu shows No Damage Flinch's status, which can change on its own
-    // (for example from "waiting for first hit" to "ON").
-    DamageFlinchPatch::Status lastNoDamageFlinchStatus =
-        DamageFlinchPatch::Status::Off;
-
     // This stores the active movement-speed multiplier.
     float speedMultiValue = 1.0f;
 
@@ -943,9 +1171,6 @@ int main()
 
     std::string menuNotice;
     ULONGLONG menuNoticeExpiry = 0;
-
-    // Set when the menu must be redrawn for a reason other than a toggle change.
-    bool menuNeedsRedraw = false;
 
     // This resolves ActorManager.instance for any feature that needs it, and
     // shows a short notice under the menu when the Mono metadata is resolved.
@@ -969,78 +1194,62 @@ int main()
                 menuNoticeExpiry =
                     GetTickCount64() +
                     kMenuNoticeDurationMs;
-
-                menuNeedsRedraw =
-                    true;
             }
 
             return actorManager;
         };
 
-    // This draws the initial trainer menu.
-    PrintMenu(
-        healthEnabled,
-        ammoEnabled,
-        ammoReserveEnabled,
-        noRecoilEnabled,
-        overHeatEnabled,
-        ignorePlayerEnabled,
-        weaponBobbingEnabled,
-        speedMultiValue,
-        espEnabled,
-        balanceEnabled,
-        noDamageFlinch.GetStatusText(),
-        visibleTargetsEnabled,
-        centeredAim.GetStatusText(),
-        menuNotice);
+    // ---------------------------------------------------------------------
+    // Feature actions
+    //
+    // Each action below is what one menu entry does when its NUMPAD key is
+    // pressed. The memory logic is unchanged from the old fixed hotkeys; it
+    // has only been moved here so the menu pages can share it.
+    // ---------------------------------------------------------------------
 
-    // This is the trainer's main update loop.
-    while (true)
-    {
-        // This dispatches pending overlay messages without blocking the trainer.
-        overlay.PumpMessages();
-
-        // INSERT exits the trainer.
-        if (GetAsyncKeyState(VK_INSERT) &
-            0x8000)
+    // Player -> Health.
+    auto toggleHealth =
+        [&]()
         {
-            break;
-        }
+            healthEnabled =
+                !healthEnabled;
 
-        // Left Alt is intentionally hold-to-activate rather than a toggle.
-        const bool aimbotHeld =
-            (GetAsyncKeyState(VK_LMENU) &
-                0x8000) != 0;
-
-        // F1 toggles the visual Bot Dot ESP once per physical key press.
-        const bool espPress =
-            (GetAsyncKeyState(VK_F1) &
-                0x8000) != 0;
-
-        if (espPress &&
-            !lastEspPress)
-        {
-            espEnabled =
-                !espEnabled;
-
-            // Turning ESP off immediately removes and hides previous markers.
-            if (!espEnabled)
+            if (healthEnabled)
             {
-                overlay.Clear();
-                overlay.Hide();
+                ReadProcessMemory(
+                    hProcess,
+                    reinterpret_cast<LPCVOID>(
+                        healthAddr),
+                    &storedHealth,
+                    sizeof(storedHealth),
+                    nullptr);
+
+                float healthValue =
+                    9999999.0f;
+
+                WriteProcessMemory(
+                    hProcess,
+                    reinterpret_cast<LPVOID>(
+                        healthAddr),
+                    &healthValue,
+                    sizeof(healthValue),
+                    nullptr);
             }
-        }
+            else
+            {
+                WriteProcessMemory(
+                    hProcess,
+                    reinterpret_cast<LPVOID>(
+                        healthAddr),
+                    &storedHealth,
+                    sizeof(storedHealth),
+                    nullptr);
+            }
+        };
 
-        lastEspPress =
-            espPress;
-
-        // F2 toggles Infinite Balance once per physical key press.
-        const bool balancePress =
-            (GetAsyncKeyState(VK_F2) &
-                0x8000) != 0;
-
-        if (balancePress &&
-            !lastBalancePress)
+    // Player -> Infinite Balance.
+    auto toggleBalance =
+        [&]()
         {
             balanceEnabled =
                 !balanceEnabled;
@@ -1128,216 +1337,56 @@ int main()
                     sizeof(storedMaxBalance),
                     nullptr);
             }
-        }
+        };
 
-        lastBalancePress =
-            balancePress;
-
-        // F3 toggles No Damage Flinch once per physical key press.
-        const bool noDamageFlinchPress =
-            (GetAsyncKeyState(VK_F3) &
-                0x8000) != 0;
-
-        if (noDamageFlinchPress &&
-            !lastNoDamageFlinchPress)
+    // Player -> No Damage Flinch.
+    //
+    // The patch itself is applied/restored by noDamageFlinch.Update() every loop.
+    auto toggleNoDamageFlinch =
+        [&]()
         {
             noDamageFlinchEnabled =
                 !noDamageFlinchEnabled;
-        }
+        };
 
-        lastNoDamageFlinchPress =
-            noDamageFlinchPress;
-
-        // This scans for, patches, or restores the ReceivedDamage gates.
-        //
-        // Scanning only happens every 1.5 s until the method is JIT-compiled
-        // (on the first hit), and the patch itself is written once.
-        noDamageFlinch.Update(
-            hProcess,
-            noDamageFlinchEnabled);
-
-        // F4 toggles Visible Targets Only once per physical key press.
-        const bool visibleTargetsPress =
-            (GetAsyncKeyState(VK_F4) &
-                0x8000) != 0;
-
-        if (visibleTargetsPress &&
-            !lastVisibleTargetsPress)
+    // Player -> Speed Multiplier: cycles 1x -> 2x -> 3x -> 1x.
+    auto cycleSpeedMultiplier =
+        [&]()
         {
-            visibleTargetsEnabled =
-                !visibleTargetsEnabled;
-        }
+            uintptr_t newSpeedAddr =
+                ResolveAddress(
+                    hProcess,
+                    moduleBase,
+                    GameAddresses::SPEED_MULTI);
 
-        lastVisibleTargetsPress =
-            visibleTargetsPress;
-
-        // The ESP system applies the filter when it chooses the aim target.
-        esp.SetVisibleTargetsOnly(
-            visibleTargetsEnabled);
-
-        // F5 toggles Centered Aim once per physical key press.
-        const bool centeredAimPress =
-            (GetAsyncKeyState(VK_F5) &
-                0x8000) != 0;
-
-        if (centeredAimPress &&
-            !lastCenteredAimPress)
-        {
-            centeredAimEnabled =
-                !centeredAimEnabled;
-        }
-
-        lastCenteredAimPress =
-            centeredAimPress;
-
-        // This patches/restores the LateUpdate pitch literal and keeps the
-        // current rotationSpring's limits at zero while enabled.
-        //
-        // ActorManager is only resolved while the feature is on. Turning it
-        // off restores everything Centered Aim changed.
-        centeredAim.Update(
-            hProcess,
-            centeredAimEnabled
-            ? resolveActorManager()
-            : 0,
-            centeredAimEnabled);
-
-        // NUMPAD 1 toggles health.
-        if (GetAsyncKeyState(VK_NUMPAD1) &
-            0x8000)
-        {
-            healthEnabled =
-                !healthEnabled;
-
-            if (healthEnabled)
+            if (newSpeedAddr != 0 &&
+                newSpeedAddr != speedMultiAddr)
             {
-                ReadProcessMemory(
-                    hProcess,
-                    reinterpret_cast<LPCVOID>(
-                        healthAddr),
-                    &storedHealth,
-                    sizeof(storedHealth),
-                    nullptr);
-
-                float healthValue =
-                    9999.0f;
-
-                WriteProcessMemory(
-                    hProcess,
-                    reinterpret_cast<LPVOID>(
-                        healthAddr),
-                    &healthValue,
-                    sizeof(healthValue),
-                    nullptr);
-            }
-            else
-            {
-                WriteProcessMemory(
-                    hProcess,
-                    reinterpret_cast<LPVOID>(
-                        healthAddr),
-                    &storedHealth,
-                    sizeof(storedHealth),
-                    nullptr);
+                speedMultiAddr =
+                    newSpeedAddr;
             }
 
-            Sleep(
-                200);
-        }
+            speedMultiValue +=
+                1.0f;
 
-        // NUMPAD 2 toggles ammunition.
-        if (GetAsyncKeyState(VK_NUMPAD2) &
-            0x8000)
-        {
-            ammoEnabled =
-                !ammoEnabled;
-
-            if (ammoEnabled)
+            if (speedMultiValue > 3.0f)
             {
-                ReadProcessMemory(
-                    hProcess,
-                    reinterpret_cast<LPCVOID>(
-                        ammoAddr),
-                    &storedAmmo,
-                    sizeof(storedAmmo),
-                    nullptr);
-
-                int ammoValue =
-                    9999;
-
-                WriteProcessMemory(
-                    hProcess,
-                    reinterpret_cast<LPVOID>(
-                        ammoAddr),
-                    &ammoValue,
-                    sizeof(ammoValue),
-                    nullptr);
-            }
-            else
-            {
-                WriteProcessMemory(
-                    hProcess,
-                    reinterpret_cast<LPVOID>(
-                        ammoAddr),
-                    &storedAmmo,
-                    sizeof(storedAmmo),
-                    nullptr);
+                speedMultiValue =
+                    1.0f;
             }
 
-            Sleep(
-                200);
-        }
+            WriteProcessMemory(
+                hProcess,
+                reinterpret_cast<LPVOID>(
+                    speedMultiAddr),
+                &speedMultiValue,
+                sizeof(speedMultiValue),
+                nullptr);
+        };
 
-        // NUMPAD 3 toggles reserve ammunition.
-        if (GetAsyncKeyState(VK_NUMPAD3) &
-            0x8000)
-        {
-            ammoReserveEnabled =
-                !ammoReserveEnabled;
-
-            if (ammoReserveEnabled)
-            {
-                ReadProcessMemory(
-                    hProcess,
-                    reinterpret_cast<LPCVOID>(
-                        ammoReserveAddr),
-                    &storedAmmoReserve,
-                    sizeof(storedAmmoReserve),
-                    nullptr);
-
-                int ammoReserveValue =
-                    9999;
-
-                WriteProcessMemory(
-                    hProcess,
-                    reinterpret_cast<LPVOID>(
-                        ammoReserveAddr),
-                    &ammoReserveValue,
-                    sizeof(ammoReserveValue),
-                    nullptr);
-            }
-            else
-            {
-                WriteProcessMemory(
-                    hProcess,
-                    reinterpret_cast<LPVOID>(
-                        ammoReserveAddr),
-                    &storedAmmoReserve,
-                    sizeof(storedAmmoReserve),
-                    nullptr);
-            }
-
-            Sleep(
-                200);
-        }
-
-        // NUMPAD 4 raises the Y-axis by +0.125 once per press.
-        const bool yPress =
-            (GetAsyncKeyState(VK_NUMPAD4) &
-                0x8000) != 0;
-
-        if (yPress &&
-            !lastYAxisPress)
+    // Player -> Raise Y-Axis: a one-shot +0.125 per press.
+    auto raiseYAxis =
+        [&]()
         {
             uintptr_t newYAxisAddr =
                 ResolveAddress(
@@ -1374,18 +1423,120 @@ int main()
                     sizeof(currentY),
                     nullptr);
             }
-        }
+        };
 
-        lastYAxisPress =
-            yPress;
+    // Player -> Ignore Player.
+    auto toggleIgnorePlayer =
+        [&]()
+        {
+            ignorePlayerEnabled =
+                !ignorePlayerEnabled;
 
-        // NUMPAD 5 toggles the combined No Recoil feature once per physical key press.
-        const bool noRecoilPress =
-            (GetAsyncKeyState(VK_NUMPAD5) &
-                0x8000) != 0;
+            ReadProcessMemory(
+                hProcess,
+                reinterpret_cast<LPCVOID>(
+                    ignorePlayerAddr),
+                &storedIgnorePlayer,
+                sizeof(storedIgnorePlayer),
+                nullptr);
 
-        if (noRecoilPress &&
-            !lastNoRecoilPress)
+            const bool value =
+                ignorePlayerEnabled
+                ? true
+                : storedIgnorePlayer;
+
+            WriteProcessMemory(
+                hProcess,
+                reinterpret_cast<LPVOID>(
+                    ignorePlayerAddr),
+                &value,
+                sizeof(value),
+                nullptr);
+        };
+
+    // Weapon -> Ammo.
+    auto toggleAmmo =
+        [&]()
+        {
+            ammoEnabled =
+                !ammoEnabled;
+
+            if (ammoEnabled)
+            {
+                ReadProcessMemory(
+                    hProcess,
+                    reinterpret_cast<LPCVOID>(
+                        ammoAddr),
+                    &storedAmmo,
+                    sizeof(storedAmmo),
+                    nullptr);
+
+                int ammoValue =
+                    9999;
+
+                WriteProcessMemory(
+                    hProcess,
+                    reinterpret_cast<LPVOID>(
+                        ammoAddr),
+                    &ammoValue,
+                    sizeof(ammoValue),
+                    nullptr);
+            }
+            else
+            {
+                WriteProcessMemory(
+                    hProcess,
+                    reinterpret_cast<LPVOID>(
+                        ammoAddr),
+                    &storedAmmo,
+                    sizeof(storedAmmo),
+                    nullptr);
+            }
+        };
+
+    // Weapon -> Ammo Reserve.
+    auto toggleAmmoReserve =
+        [&]()
+        {
+            ammoReserveEnabled =
+                !ammoReserveEnabled;
+
+            if (ammoReserveEnabled)
+            {
+                ReadProcessMemory(
+                    hProcess,
+                    reinterpret_cast<LPCVOID>(
+                        ammoReserveAddr),
+                    &storedAmmoReserve,
+                    sizeof(storedAmmoReserve),
+                    nullptr);
+
+                int ammoReserveValue =
+                    9999;
+
+                WriteProcessMemory(
+                    hProcess,
+                    reinterpret_cast<LPVOID>(
+                        ammoReserveAddr),
+                    &ammoReserveValue,
+                    sizeof(ammoReserveValue),
+                    nullptr);
+            }
+            else
+            {
+                WriteProcessMemory(
+                    hProcess,
+                    reinterpret_cast<LPVOID>(
+                        ammoReserveAddr),
+                    &storedAmmoReserve,
+                    sizeof(storedAmmoReserve),
+                    nullptr);
+            }
+        };
+
+    // Weapon -> No Recoil.
+    auto toggleNoRecoil =
+        [&]()
         {
             noRecoilEnabled =
                 !noRecoilEnabled;
@@ -1399,14 +1550,11 @@ int main()
                     noRecoilRuntimeSpreadBackups,
                     noRecoilConfigurationBackups);
             }
-        }
+        };
 
-        lastNoRecoilPress =
-            noRecoilPress;
-
-        // NUMPAD 6 toggles no overheat.
-        if (GetAsyncKeyState(VK_NUMPAD6) &
-            0x8000)
+    // Weapon -> No OverHeat.
+    auto toggleOverHeat =
+        [&]()
         {
             overHeatEnabled =
                 !overHeatEnabled;
@@ -1442,46 +1590,11 @@ int main()
                     sizeof(storedOverHeat),
                     nullptr);
             }
+        };
 
-            Sleep(
-                200);
-        }
-
-        // NUMPAD 7 toggles Ignore Player.
-        if (GetAsyncKeyState(VK_NUMPAD7) &
-            0x8000)
-        {
-            ignorePlayerEnabled =
-                !ignorePlayerEnabled;
-
-            ReadProcessMemory(
-                hProcess,
-                reinterpret_cast<LPCVOID>(
-                    ignorePlayerAddr),
-                &storedIgnorePlayer,
-                sizeof(storedIgnorePlayer),
-                nullptr);
-
-            const bool value =
-                ignorePlayerEnabled
-                ? true
-                : storedIgnorePlayer;
-
-            WriteProcessMemory(
-                hProcess,
-                reinterpret_cast<LPVOID>(
-                    ignorePlayerAddr),
-                &value,
-                sizeof(value),
-                nullptr);
-
-            Sleep(
-                200);
-        }
-
-        // NUMPAD 8 toggles the weapon-bobbing multipliers.
-        if (GetAsyncKeyState(VK_NUMPAD8) &
-            0x8000)
+    // Weapon -> Disable Weapon Bobbing.
+    auto toggleWeaponBobbing =
+        [&]()
         {
             weaponBobbingEnabled =
                 !weaponBobbingEnabled;
@@ -1544,52 +1657,230 @@ int main()
                     sizeof(bobValue),
                     nullptr);
             }
+        };
 
-            Sleep(
-                200);
+    // Weapon -> Centered Aim.
+    //
+    // The patch itself is applied/restored by centeredAim.Update() every loop.
+    auto toggleCenteredAim =
+        [&]()
+        {
+            centeredAimEnabled =
+                !centeredAimEnabled;
+        };
+
+    // Aim / Visual -> Visible Targets Only.
+    auto toggleVisibleTargets =
+        [&]()
+        {
+            visibleTargetsEnabled =
+                !visibleTargetsEnabled;
+        };
+
+    // Aim / Visual -> Bot Dot ESP.
+    auto toggleEsp =
+        [&]()
+        {
+            espEnabled =
+                !espEnabled;
+
+            // Turning ESP off immediately removes and hides previous markers.
+            if (!espEnabled)
+            {
+                overlay.Clear();
+                overlay.Hide();
+            }
+        };
+
+    // ---------------------------------------------------------------------
+    // Menu pages
+    //
+    // Each page maps NUMPAD 1..6 to its own features, so the same NUMPAD key
+    // does something different depending on the open page. Empty slots do
+    // nothing.
+    // ---------------------------------------------------------------------
+
+    using PageActions =
+        std::array<std::function<void()>, 6>;
+
+    const PageActions playerActions = {
+        toggleHealth,          // NUMPAD 1
+        toggleBalance,         // NUMPAD 2
+        toggleNoDamageFlinch,  // NUMPAD 3
+        cycleSpeedMultiplier,  // NUMPAD 4
+        raiseYAxis,            // NUMPAD 5
+        toggleIgnorePlayer     // NUMPAD 6
+    };
+
+    const PageActions weaponActions = {
+        toggleAmmo,            // NUMPAD 1
+        toggleAmmoReserve,     // NUMPAD 2
+        toggleNoRecoil,        // NUMPAD 3
+        toggleOverHeat,        // NUMPAD 4
+        toggleWeaponBobbing,   // NUMPAD 5
+        toggleCenteredAim      // NUMPAD 6
+    };
+
+    const PageActions aimVisualActions = {
+        toggleVisibleTargets,  // NUMPAD 1
+        toggleEsp,             // NUMPAD 2
+        nullptr,
+        nullptr,
+        nullptr,
+        nullptr
+    };
+
+    // The page currently shown in the console.
+    MenuPage currentPage =
+        MenuPage::Main;
+
+    // Only these keys are edge-detected. LEFT ALT is deliberately not here:
+    // aim assist checks whether it is held every loop instead.
+    KeyPressDetector keys{
+        VK_F1,
+        VK_F2,
+        VK_F3,
+        VK_INSERT,
+        VK_NUMPAD1,
+        VK_NUMPAD2,
+        VK_NUMPAD3,
+        VK_NUMPAD4,
+        VK_NUMPAD5,
+        VK_NUMPAD6
+    };
+
+    // This collects everything the menu shows into one snapshot.
+    auto buildMenuView =
+        [&]() -> MenuView
+        {
+            MenuView view{};
+
+            view.page = currentPage;
+
+            view.healthEnabled = healthEnabled;
+            view.balanceEnabled = balanceEnabled;
+            view.noDamageFlinchEnabled = noDamageFlinchEnabled;
+            view.noDamageFlinchText = noDamageFlinch.GetStatusText();
+            view.speedMultiValue = speedMultiValue;
+            view.ignorePlayerEnabled = ignorePlayerEnabled;
+
+            view.ammoEnabled = ammoEnabled;
+            view.ammoReserveEnabled = ammoReserveEnabled;
+            view.noRecoilEnabled = noRecoilEnabled;
+            view.overHeatEnabled = overHeatEnabled;
+            view.weaponBobbingEnabled = weaponBobbingEnabled;
+            view.centeredAimEnabled = centeredAimEnabled;
+            view.centeredAimText = centeredAim.GetStatusText();
+
+            view.visibleTargetsEnabled = visibleTargetsEnabled;
+            view.espEnabled = espEnabled;
+
+            view.notice = menuNotice;
+
+            return view;
+        };
+
+    // This draws the initial trainer menu and remembers what was drawn.
+    MenuView lastDrawnView =
+        buildMenuView();
+
+    PrintMenu(
+        lastDrawnView);
+
+    // This is the trainer's main update loop.
+    //
+    // Menu navigation happens inside this loop, so every enabled feature keeps
+    // running no matter which page is open.
+    while (true)
+    {
+        // This dispatches pending overlay messages without blocking the trainer.
+        overlay.PumpMessages();
+
+        // This samples every menu key once for this loop.
+        keys.Update();
+
+        // INSERT goes back to Main from a section, and exits from Main.
+        if (keys.WasPressed(VK_INSERT))
+        {
+            if (currentPage == MenuPage::Main)
+            {
+                break;
+            }
+
+            currentPage =
+                MenuPage::Main;
         }
 
-        // NUMPAD 9 cycles the speed multiplier from 1x to 2x to 3x and back to 1x.
-        const bool speedPress =
-            (GetAsyncKeyState(VK_NUMPAD9) &
+        // F1 / F2 / F3 open a section from anywhere, including another section.
+        if (keys.WasPressed(VK_F1))
+        {
+            currentPage =
+                MenuPage::Player;
+        }
+        else if (keys.WasPressed(VK_F2))
+        {
+            currentPage =
+                MenuPage::Weapon;
+        }
+        else if (keys.WasPressed(VK_F3))
+        {
+            currentPage =
+                MenuPage::AimVisual;
+        }
+
+        // NUMPAD 1..6 run the open page's features. The Main page has none.
+        const PageActions* pageActions =
+            currentPage == MenuPage::Player ? &playerActions :
+            currentPage == MenuPage::Weapon ? &weaponActions :
+            currentPage == MenuPage::AimVisual ? &aimVisualActions :
+            nullptr;
+
+        if (pageActions != nullptr)
+        {
+            for (int slot = 0;
+                slot < static_cast<int>(pageActions->size());
+                ++slot)
+            {
+                const auto& action =
+                    (*pageActions)[slot];
+
+                if (action &&
+                    keys.WasPressed(VK_NUMPAD1 + slot))
+                {
+                    action();
+                }
+            }
+        }
+
+        // Left Alt is intentionally hold-to-activate rather than a toggle,
+        // and works on every page.
+        const bool aimbotHeld =
+            (GetAsyncKeyState(VK_LMENU) &
                 0x8000) != 0;
 
-        if (speedPress &&
-            !lastSpeedPress)
-        {
-            uintptr_t newSpeedAddr =
-                ResolveAddress(
-                    hProcess,
-                    moduleBase,
-                    GameAddresses::SPEED_MULTI);
+        // This scans for, patches, or restores the ReceivedDamage gates.
+        //
+        // Scanning only happens every 1.5 s until the method is JIT-compiled
+        // (on the first hit), and the patch itself is written once.
+        noDamageFlinch.Update(
+            hProcess,
+            noDamageFlinchEnabled);
 
-            if (newSpeedAddr != 0 &&
-                newSpeedAddr != speedMultiAddr)
-            {
-                speedMultiAddr =
-                    newSpeedAddr;
-            }
+        // The ESP system applies the filter when it chooses the aim target.
+        esp.SetVisibleTargetsOnly(
+            visibleTargetsEnabled);
 
-            speedMultiValue +=
-                1.0f;
-
-            if (speedMultiValue > 3.0f)
-            {
-                speedMultiValue =
-                    1.0f;
-            }
-
-            WriteProcessMemory(
-                hProcess,
-                reinterpret_cast<LPVOID>(
-                    speedMultiAddr),
-                &speedMultiValue,
-                sizeof(speedMultiValue),
-                nullptr);
-        }
-
-        lastSpeedPress =
-            speedPress;
+        // This patches/restores the LateUpdate pitch literal and keeps the
+        // current rotationSpring's limits at zero while enabled.
+        //
+        // ActorManager is only resolved while the feature is on. Turning it
+        // off restores everything Centered Aim changed.
+        centeredAim.Update(
+            hProcess,
+            centeredAimEnabled
+            ? resolveActorManager()
+            : 0,
+            centeredAimEnabled);
 
         // This continuously re-resolves and enforces infinite health while enabled.
         if (healthEnabled)
@@ -1608,7 +1899,7 @@ int main()
             }
 
             float healthValue =
-                9999.0f;
+                9999999.0f;
 
             WriteProcessMemory(
                 hProcess,
@@ -2024,89 +2315,25 @@ int main()
             overlay.Hide();
         }
 
-        // An expired notice is removed by redrawing the menu without it.
+        // An expired notice is removed; the redraw below then drops it from the menu.
         if (!menuNotice.empty() &&
             GetTickCount64() >= menuNoticeExpiry)
         {
             menuNotice.clear();
-
-            menuNeedsRedraw =
-                true;
         }
 
-        // The menu is redrawn only when an existing toggle changes.
-        if (menuNeedsRedraw ||
-            healthEnabled != lastHealthState ||
-            balanceEnabled != lastBalanceState ||
-            ammoEnabled != lastAmmoState ||
-            ammoReserveEnabled != lastAmmoReserveState ||
-            noRecoilEnabled != lastNoRecoilState ||
-            overHeatEnabled != lastOverHeatState ||
-            ignorePlayerEnabled != lastIgnorePlayerState ||
-            weaponBobbingEnabled != lastWeaponBobbingState ||
-            speedMultiValue != lastSpeedMultiValue ||
-            espEnabled != lastEspState ||
-            visibleTargetsEnabled != lastVisibleTargetsState ||
-            centeredAim.GetStatus() != lastCenteredAimStatus ||
-            noDamageFlinch.GetStatus() != lastNoDamageFlinchStatus)
+        // The menu is redrawn only when something it shows has changed:
+        // the page, any feature state or status text, or the notice.
+        const MenuView currentView =
+            buildMenuView();
+
+        if (!(currentView == lastDrawnView))
         {
             PrintMenu(
-                healthEnabled,
-                ammoEnabled,
-                ammoReserveEnabled,
-                noRecoilEnabled,
-                overHeatEnabled,
-                ignorePlayerEnabled,
-                weaponBobbingEnabled,
-                speedMultiValue,
-                espEnabled,
-                balanceEnabled,
-                noDamageFlinch.GetStatusText(),
-                visibleTargetsEnabled,
-                centeredAim.GetStatusText(),
-                menuNotice);
+                currentView);
 
-            lastHealthState =
-                healthEnabled;
-
-            lastBalanceState =
-                balanceEnabled;
-
-            lastAmmoState =
-                ammoEnabled;
-
-            lastAmmoReserveState =
-                ammoReserveEnabled;
-
-            lastNoRecoilState =
-                noRecoilEnabled;
-
-            lastOverHeatState =
-                overHeatEnabled;
-
-            lastIgnorePlayerState =
-                ignorePlayerEnabled;
-
-            lastWeaponBobbingState =
-                weaponBobbingEnabled;
-
-            lastSpeedMultiValue =
-                speedMultiValue;
-
-            lastEspState =
-                espEnabled;
-
-            lastVisibleTargetsState =
-                visibleTargetsEnabled;
-
-            lastCenteredAimStatus =
-                centeredAim.GetStatus();
-
-            lastNoDamageFlinchStatus =
-                noDamageFlinch.GetStatus();
-
-            menuNeedsRedraw =
-                false;
+            lastDrawnView =
+                currentView;
         }
 
         // A short sleep prevents the trainer loop from consuming an entire CPU core.
@@ -2141,12 +2368,12 @@ int main()
         noRecoilRuntimeSpreadBackups,
         noRecoilConfigurationBackups);
 
-    // Put the game's original 5.0f damage thresholds back if No Damage Flinch is active.
     // Put back LateUpdate's 0.1f pitch target and the rotationSpring limits
     // if Centered Aim is active.
     centeredAim.Restore(
         hProcess);
 
+    // Put the game's original 5.0f damage thresholds back if No Damage Flinch is active.
     noDamageFlinch.Restore(
         hProcess);
 
