@@ -3,6 +3,7 @@
 #include <array>
 #include <cmath>
 #include <iostream>
+#include <string>
 #include <vector>
 #include <unordered_map>
 #include <Windows.h>
@@ -11,6 +12,7 @@
 #include "addresses.h"
 #include "esp.h"
 #include "overlay.h"
+#include "damage_flinch.h"
 
 namespace
 {
@@ -196,7 +198,9 @@ void PrintMenu(
     bool weaponBobbingEnabled,
     float speedMultiValue,
     bool espEnabled,
-    bool balanceEnabled)
+    bool balanceEnabled,
+    const char* noDamageFlinchText,
+    const std::string& notice)
 {
     // This clears the old menu before drawing the newest feature states.
     system(
@@ -269,6 +273,12 @@ void PrintMenu(
         << (balanceEnabled ? "ON" : "OFF")
         << std::endl;
 
+    // F3 removes the camera kick and gun shake caused by taking damage.
+    std::cout
+        << "[F3]       No Damage Flinch: "
+        << noDamageFlinchText
+        << std::endl;
+
     // Aim assist activates only while Left Alt is physically held.
     std::cout
         << "[LEFT ALT] Hold Aim Assist"
@@ -284,6 +294,16 @@ void PrintMenu(
     std::cout
         << "========================================"
         << std::endl;
+
+    // Short-lived notices (for example "Resolved ActorManager") appear here
+    // and disappear when the menu is redrawn after they expire.
+    if (!notice.empty())
+    {
+        std::cout
+            << std::endl
+            << notice
+            << std::endl;
+    }
 }
 
 uintptr_t ResolveAddress(
@@ -830,6 +850,12 @@ int main()
     // F1 controls only whether the red ESP dots are displayed.
     bool espEnabled = false;
 
+    // F3 controls No Damage Flinch.
+    bool noDamageFlinchEnabled = false;
+
+    // This owns the ReceivedDamage scan, patch, and restore.
+    DamageFlinchPatch noDamageFlinch;
+
     // These maps preserve the original recoil values for every object
     // touched while No Recoil is enabled.
     std::unordered_map<uintptr_t, float>
@@ -865,8 +891,25 @@ int main()
     // This tracks one-shot F2 presses.
     bool lastBalancePress = false;
 
+    // This tracks one-shot F3 presses.
+    bool lastNoDamageFlinchPress = false;
+
+    // The menu shows No Damage Flinch's status, which can change on its own
+    // (for example from "waiting for first hit" to "ON").
+    DamageFlinchPatch::Status lastNoDamageFlinchStatus =
+        DamageFlinchPatch::Status::Off;
+
     // This stores the active movement-speed multiplier.
     float speedMultiValue = 1.0f;
+
+    // A one-line notice shown under the menu for kMenuNoticeDurationMs.
+    constexpr ULONGLONG kMenuNoticeDurationMs = 5000;
+
+    std::string menuNotice;
+    ULONGLONG menuNoticeExpiry = 0;
+
+    // Set when the menu must be redrawn for a reason other than a toggle change.
+    bool menuNeedsRedraw = false;
 
     // This draws the initial trainer menu.
     PrintMenu(
@@ -879,7 +922,9 @@ int main()
         weaponBobbingEnabled,
         speedMultiValue,
         espEnabled,
-        balanceEnabled);
+        balanceEnabled,
+        noDamageFlinch.GetStatusText(),
+        menuNotice);
 
     // This is the trainer's main update loop.
     while (true)
@@ -1019,6 +1064,29 @@ int main()
 
         lastBalancePress =
             balancePress;
+
+        // F3 toggles No Damage Flinch once per physical key press.
+        const bool noDamageFlinchPress =
+            (GetAsyncKeyState(VK_F3) &
+                0x8000) != 0;
+
+        if (noDamageFlinchPress &&
+            !lastNoDamageFlinchPress)
+        {
+            noDamageFlinchEnabled =
+                !noDamageFlinchEnabled;
+        }
+
+        lastNoDamageFlinchPress =
+            noDamageFlinchPress;
+
+        // This scans for, patches, or restores the ReceivedDamage gates.
+        //
+        // Scanning only happens every 1.5 s until the method is JIT-compiled
+        // (on the first hit), and the patch itself is written once.
+        noDamageFlinch.Update(
+            hProcess,
+            noDamageFlinchEnabled);
 
         // NUMPAD 1 toggles health.
         if (GetAsyncKeyState(VK_NUMPAD1) &
@@ -1779,10 +1847,27 @@ int main()
             if (haveClientDimensions)
             {
               
+                bool actorManagerJustResolved = false;
+
                 uintptr_t actorManager =
                     FindActorManagerViaMono(
                         hProcess,
-                        procId);
+                        procId,
+                        &actorManagerJustResolved);
+
+                // Show the notice under the menu instead of printing below it.
+                if (actorManagerJustResolved)
+                {
+                    menuNotice =
+                        "Resolved ActorManager Mono metadata.";
+
+                    menuNoticeExpiry =
+                        GetTickCount64() +
+                        kMenuNoticeDurationMs;
+
+                    menuNeedsRedraw =
+                        true;
+                }
 
 
                 // This runs the existing enemy filtering and WorldToScreen calculations.
@@ -1846,8 +1931,19 @@ int main()
             overlay.Hide();
         }
 
+        // An expired notice is removed by redrawing the menu without it.
+        if (!menuNotice.empty() &&
+            GetTickCount64() >= menuNoticeExpiry)
+        {
+            menuNotice.clear();
+
+            menuNeedsRedraw =
+                true;
+        }
+
         // The menu is redrawn only when an existing toggle changes.
-        if (healthEnabled != lastHealthState ||
+        if (menuNeedsRedraw ||
+            healthEnabled != lastHealthState ||
             balanceEnabled != lastBalanceState ||
             ammoEnabled != lastAmmoState ||
             ammoReserveEnabled != lastAmmoReserveState ||
@@ -1856,7 +1952,8 @@ int main()
             ignorePlayerEnabled != lastIgnorePlayerState ||
             weaponBobbingEnabled != lastWeaponBobbingState ||
             speedMultiValue != lastSpeedMultiValue ||
-            espEnabled != lastEspState)
+            espEnabled != lastEspState ||
+            noDamageFlinch.GetStatus() != lastNoDamageFlinchStatus)
         {
             PrintMenu(
                 healthEnabled,
@@ -1868,7 +1965,9 @@ int main()
                 weaponBobbingEnabled,
                 speedMultiValue,
                 espEnabled,
-                balanceEnabled);
+                balanceEnabled,
+                noDamageFlinch.GetStatusText(),
+                menuNotice);
 
             lastHealthState =
                 healthEnabled;
@@ -1899,6 +1998,12 @@ int main()
 
             lastEspState =
                 espEnabled;
+
+            lastNoDamageFlinchStatus =
+                noDamageFlinch.GetStatus();
+
+            menuNeedsRedraw =
+                false;
         }
 
         // A short sleep prevents the trainer loop from consuming an entire CPU core.
@@ -1932,6 +2037,10 @@ int main()
         hProcess,
         noRecoilRuntimeSpreadBackups,
         noRecoilConfigurationBackups);
+
+    // Put the game's original 5.0f damage thresholds back if No Damage Flinch is active.
+    noDamageFlinch.Restore(
+        hProcess);
 
     // This removes the transparent Win32 overlay before releasing Ravenfield.
     overlay.Destroy();

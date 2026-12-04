@@ -22,6 +22,11 @@ HWND FindMainWindow(DWORD procId);
 //
 // Unlike the old UnityPlayer pointer chain, this finds the ActorManager class
 // by name and reads its confirmed static "instance" field.
+//
+// outJustResolved is set to true only on the call that (re)built the Mono
+// metadata cache, so the caller can show a one-time notice. Nothing is
+// printed by this function.
 uintptr_t FindActorManagerViaMono(
     HANDLE hProcess,
-    DWORD procId);
+    DWORD procId,
+    bool* outJustResolved = nullptr);

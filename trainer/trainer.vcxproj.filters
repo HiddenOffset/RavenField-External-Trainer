@@ -39,6 +39,9 @@
     <ClCompile Include="main.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="damage_flinch.cpp">
+      <Filter>memory</Filter>
+    </ClCompile>
     <ClCompile Include="mem.cpp">
       <Filter>memory</Filter>
     </ClCompile>
@@ -55,6 +58,9 @@
     </ClInclude>
     <ClInclude Include="addresses.h">
       <Filter>addresses</Filter>
+    </ClInclude>
+    <ClInclude Include="damage_flinch.h">
+      <Filter>memory</Filter>
     </ClInclude>
     <ClInclude Include="mem.h">
       <Filter>memory</Filter>

@@ -304,6 +304,62 @@ namespace RavenfieldBoneIndices
 }
 
 
+// No Damage Flinch.
+//
+// FpsActorController.ReceivedDamage(bool, float damage, float balanceDamage, ...)
+// only shakes the camera/viewmodel when:
+//
+//     balanceDamage > 5.0f  ->  PlayerFpParent.ApplyScreenshake(...)
+//     damage        > 5.0f  ->  PlayerFpParent.KickCamera(...)
+//
+// Both 5.0f thresholds live in the JIT-compiled method's constant pool.
+// Replacing them with FLT_MAX skips both calls while the rest of
+// ReceivedDamage (damage, balance, hit indicator) still runs.
+//
+// ReceivedDamage is JIT-compiled the first time the local player is hurt,
+// so these signatures do not exist in memory until then.
+namespace DamageFlinchSignatures
+{
+    // movss xmm0,[rbp-150] (balanceDamage)
+    // cvtss2sd xmm0,xmm0
+    // movss xmm1,[rip+disp32]   <- 5.0f threshold
+    // cvtss2sd xmm1,xmm1
+    // comisd xmm1,xmm0
+    // jp  skip
+    // jae skip
+    // mov rax,[rsi+40]          (controller.fpParent)
+    inline constexpr const char* BALANCE_GATE =
+        "F3 0F 10 85 B0 FE FF FF F3 0F 5A C0 F3 0F 10 0D ?? ?? ?? ?? "
+        "F3 0F 5A C9 66 0F 2F C8 0F 8A ?? ?? ?? ?? 0F 83 ?? ?? ?? ?? 48 8B 46 40";
+
+    // Same layout, but loads damage from [rbp-148].
+    inline constexpr const char* DAMAGE_GATE =
+        "F3 0F 10 85 B8 FE FF FF F3 0F 5A C0 F3 0F 10 0D ?? ?? ?? ?? "
+        "F3 0F 5A C9 66 0F 2F C8 0F 8A ?? ?? ?? ?? 0F 83 ?? ?? ?? ?? 48 8B 46 40";
+
+    // The RIP-relative "movss xmm1,[rip+disp32]" begins 0x0C bytes into each match.
+    inline constexpr uintptr_t MOVSS_OFFSET = 0x0C;
+
+    // disp32 begins 4 bytes into the 8-byte movss instruction.
+    inline constexpr uintptr_t DISP32_OFFSET = 0x04;
+
+    inline constexpr uintptr_t MOVSS_LENGTH = 0x08;
+
+    // The damage gate always follows the balance gate by exactly this many bytes.
+    inline constexpr uintptr_t DAMAGE_GATE_AFTER_BALANCE_GATE = 0xBB;
+
+    // The constant pool sits shortly after the method's code. A resolved
+    // literal outside this window means the match is not the expected method.
+    inline constexpr uintptr_t MAX_LITERAL_DISTANCE = 0x4000;
+
+    // 5.0f, the game's normal threshold.
+    inline constexpr unsigned char NORMAL_BYTES[4] = { 0x00, 0x00, 0xA0, 0x40 };
+
+    // FLT_MAX, which no real damage value can exceed.
+    inline constexpr unsigned char DISABLED_BYTES[4] = { 0xFF, 0xFF, 0x7F, 0x7F };
+}
+
+
 // These offsets describe the Mono runtime structures used to locate
 // ActorManager.instance without relying on the old UnityPlayer pointer chain.
 namespace MonoOffsets

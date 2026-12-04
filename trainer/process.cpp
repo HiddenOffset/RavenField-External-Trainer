@@ -992,8 +992,18 @@ HWND FindMainWindow(
 
 uintptr_t FindActorManagerViaMono(
     HANDLE hProcess,
-    DWORD procId)
+    DWORD procId,
+    bool* outJustResolved)
 {
+    if (outJustResolved != nullptr)
+    {
+        *outJustResolved = false;
+    }
+
+    // A failed rebuild walks thousands of Mono vtables, so failed attempts
+    // are retried at most once every two seconds instead of every frame.
+    static ULONGLONG nextRebuildTick = 0;
+
     // The expensive class-name/vtable search is cached after the first
     // successful lookup. ActorManager.instance itself is still reread
     // every call, so a new instance can be picked up after a scene change.
@@ -1010,17 +1020,29 @@ uintptr_t FindActorManagerViaMono(
     // Build the stable Mono metadata path if it has not been located yet.
     if (cache.staticData == 0)
     {
+        const ULONGLONG now =
+            GetTickCount64();
+
+        if (now < nextRebuildTick)
+        {
+            return 0;
+        }
+
         if (!BuildActorManagerMonoCache(
             hProcess,
             procId,
             cache))
         {
+            nextRebuildTick =
+                now + 2000;
+
             return 0;
         }
 
-        std::cout
-            << "Resolved ActorManager Mono metadata."
-            << std::endl;
+        if (outJustResolved != nullptr)
+        {
+            *outJustResolved = true;
+        }
     }
 
     uintptr_t actorManager = 0;
@@ -1048,14 +1070,16 @@ uintptr_t FindActorManagerViaMono(
 
     // Confirm that the singleton object actually belongs to the
     // ActorManager MonoVTable we found by class name.
+    //
+    // Outside a match (for example on the main menu) the static field can
+    // hold a stale object that fails this check. That says nothing about the
+    // cached class/vtable/static-data path, which stays valid for the whole
+    // process, so the cache is kept and the caller simply gets "no instance".
     if (!ValidateActorManagerObject(
         hProcess,
         actorManager,
         cache.actorManagerVtable))
     {
-        // Something structural changed, so force a full rebuild next call.
-        cache = {};
-
         return 0;
     }
 
