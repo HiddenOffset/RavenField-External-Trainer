@@ -39,6 +39,12 @@
     <ClCompile Include="main.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="centered_aim.cpp">
+      <Filter>memory</Filter>
+    </ClCompile>
+    <ClCompile Include="jit_patch.cpp">
+      <Filter>memory</Filter>
+    </ClCompile>
     <ClCompile Include="damage_flinch.cpp">
       <Filter>memory</Filter>
     </ClCompile>
@@ -58,6 +64,12 @@
     </ClInclude>
     <ClInclude Include="addresses.h">
       <Filter>addresses</Filter>
+    </ClInclude>
+    <ClInclude Include="centered_aim.h">
+      <Filter>memory</Filter>
+    </ClInclude>
+    <ClInclude Include="jit_patch.h">
+      <Filter>memory</Filter>
     </ClInclude>
     <ClInclude Include="damage_flinch.h">
       <Filter>memory</Filter>

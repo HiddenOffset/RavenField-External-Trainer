@@ -13,6 +13,7 @@
 #include "esp.h"
 #include "overlay.h"
 #include "damage_flinch.h"
+#include "centered_aim.h"
 
 namespace
 {
@@ -201,6 +202,7 @@ void PrintMenu(
     bool balanceEnabled,
     const char* noDamageFlinchText,
     bool visibleTargetsEnabled,
+    const char* centeredAimText,
     const std::string& notice)
 {
     // This clears the old menu before drawing the newest feature states.
@@ -284,6 +286,12 @@ void PrintMenu(
     std::cout
         << "[F4]       Visible Targets Only: "
         << (visibleTargetsEnabled ? "ON" : "OFF")
+        << std::endl;
+
+    // F5 keeps the weapon muzzle (the real shot direction) on the screen center.
+    std::cout
+        << "[F5]       Centered Aim: "
+        << centeredAimText
         << std::endl;
 
     // Aim assist activates only while Left Alt is physically held.
@@ -866,6 +874,12 @@ int main()
     // F4 controls Visible Targets Only for the Left Alt aim assist.
     bool visibleTargetsEnabled = false;
 
+    // F5 controls Centered Aim.
+    bool centeredAimEnabled = false;
+
+    // This owns the LateUpdate pitch patch and the rotationSpring limits.
+    CenteredAim centeredAim;
+
     // These maps preserve the original recoil values for every object
     // touched while No Recoil is enabled.
     std::unordered_map<uintptr_t, float>
@@ -908,6 +922,14 @@ int main()
     // This tracks one-shot F4 presses.
     bool lastVisibleTargetsPress = false;
 
+    // This tracks one-shot F5 presses.
+    bool lastCenteredAimPress = false;
+
+    // Centered Aim's menu status can change on its own (for example from
+    // "waiting for match" to "ON"), so it is tracked separately.
+    CenteredAim::Status lastCenteredAimStatus =
+        CenteredAim::Status::Off;
+
     // The menu shows No Damage Flinch's status, which can change on its own
     // (for example from "waiting for first hit" to "ON").
     DamageFlinchPatch::Status lastNoDamageFlinchStatus =
@@ -925,6 +947,36 @@ int main()
     // Set when the menu must be redrawn for a reason other than a toggle change.
     bool menuNeedsRedraw = false;
 
+    // This resolves ActorManager.instance for any feature that needs it, and
+    // shows a short notice under the menu when the Mono metadata is resolved.
+    auto resolveActorManager =
+        [&]() -> uintptr_t
+        {
+            bool actorManagerJustResolved = false;
+
+            const uintptr_t actorManager =
+                FindActorManagerViaMono(
+                    hProcess,
+                    procId,
+                    &actorManagerJustResolved);
+
+            // Show the notice under the menu instead of printing below it.
+            if (actorManagerJustResolved)
+            {
+                menuNotice =
+                    "Resolved ActorManager Mono metadata.";
+
+                menuNoticeExpiry =
+                    GetTickCount64() +
+                    kMenuNoticeDurationMs;
+
+                menuNeedsRedraw =
+                    true;
+            }
+
+            return actorManager;
+        };
+
     // This draws the initial trainer menu.
     PrintMenu(
         healthEnabled,
@@ -939,6 +991,7 @@ int main()
         balanceEnabled,
         noDamageFlinch.GetStatusText(),
         visibleTargetsEnabled,
+        centeredAim.GetStatusText(),
         menuNotice);
 
     // This is the trainer's main update loop.
@@ -1121,6 +1174,33 @@ int main()
         // The ESP system applies the filter when it chooses the aim target.
         esp.SetVisibleTargetsOnly(
             visibleTargetsEnabled);
+
+        // F5 toggles Centered Aim once per physical key press.
+        const bool centeredAimPress =
+            (GetAsyncKeyState(VK_F5) &
+                0x8000) != 0;
+
+        if (centeredAimPress &&
+            !lastCenteredAimPress)
+        {
+            centeredAimEnabled =
+                !centeredAimEnabled;
+        }
+
+        lastCenteredAimPress =
+            centeredAimPress;
+
+        // This patches/restores the LateUpdate pitch literal and keeps the
+        // current rotationSpring's limits at zero while enabled.
+        //
+        // ActorManager is only resolved while the feature is on. Turning it
+        // off restores everything Centered Aim changed.
+        centeredAim.Update(
+            hProcess,
+            centeredAimEnabled
+            ? resolveActorManager()
+            : 0,
+            centeredAimEnabled);
 
         // NUMPAD 1 toggles health.
         if (GetAsyncKeyState(VK_NUMPAD1) &
@@ -1880,29 +1960,8 @@ int main()
             // Projection only runs when the game has usable client dimensions.
             if (haveClientDimensions)
             {
-              
-                bool actorManagerJustResolved = false;
-
                 uintptr_t actorManager =
-                    FindActorManagerViaMono(
-                        hProcess,
-                        procId,
-                        &actorManagerJustResolved);
-
-                // Show the notice under the menu instead of printing below it.
-                if (actorManagerJustResolved)
-                {
-                    menuNotice =
-                        "Resolved ActorManager Mono metadata.";
-
-                    menuNoticeExpiry =
-                        GetTickCount64() +
-                        kMenuNoticeDurationMs;
-
-                    menuNeedsRedraw =
-                        true;
-                }
-
+                    resolveActorManager();
 
                 // This runs the existing enemy filtering and WorldToScreen calculations.
                 const bool collectionSucceeded =
@@ -1988,6 +2047,7 @@ int main()
             speedMultiValue != lastSpeedMultiValue ||
             espEnabled != lastEspState ||
             visibleTargetsEnabled != lastVisibleTargetsState ||
+            centeredAim.GetStatus() != lastCenteredAimStatus ||
             noDamageFlinch.GetStatus() != lastNoDamageFlinchStatus)
         {
             PrintMenu(
@@ -2003,6 +2063,7 @@ int main()
                 balanceEnabled,
                 noDamageFlinch.GetStatusText(),
                 visibleTargetsEnabled,
+                centeredAim.GetStatusText(),
                 menuNotice);
 
             lastHealthState =
@@ -2037,6 +2098,9 @@ int main()
 
             lastVisibleTargetsState =
                 visibleTargetsEnabled;
+
+            lastCenteredAimStatus =
+                centeredAim.GetStatus();
 
             lastNoDamageFlinchStatus =
                 noDamageFlinch.GetStatus();
@@ -2078,6 +2142,11 @@ int main()
         noRecoilConfigurationBackups);
 
     // Put the game's original 5.0f damage thresholds back if No Damage Flinch is active.
+    // Put back LateUpdate's 0.1f pitch target and the rotationSpring limits
+    // if Centered Aim is active.
+    centeredAim.Restore(
+        hProcess);
+
     noDamageFlinch.Restore(
         hProcess);
 

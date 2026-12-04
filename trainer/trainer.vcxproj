@@ -20,7 +20,9 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="addresses.h" />
+    <ClInclude Include="centered_aim.h" />
     <ClInclude Include="damage_flinch.h" />
+    <ClInclude Include="jit_patch.h" />
     <ClInclude Include="esp.h" />
     <ClInclude Include="math_types.h" />
     <ClInclude Include="mem.h" />
@@ -28,7 +30,9 @@
     <ClInclude Include="process.h" />
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="centered_aim.cpp" />
     <ClCompile Include="damage_flinch.cpp" />
+    <ClCompile Include="jit_patch.cpp" />
     <ClCompile Include="esp.cpp" />
     <ClCompile Include="main.cpp" />
     <ClCompile Include="mem.cpp" />

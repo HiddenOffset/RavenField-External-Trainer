@@ -420,6 +420,84 @@ namespace DamageFlinchSignatures
 }
 
 
+// Centered Aim.
+//
+// The player's bullets fire along the weapon muzzle's forward direction, and two
+// first-person effects rotate the weapon away from the camera's center:
+//
+// 1. Pitch tilt. PlayerFpParent.LateUpdate does:
+//
+//        extraPitch = MoveTowards(extraPitch, aiming ? 0 : 0.1f, deltaTime)
+//        weaponParent.localEulerAngles.x = DeltaAngle(0, cameraPitch) * extraPitch
+//
+//    so at hip fire the weapon points an extra 10% of the camera pitch away
+//    (about 8.7 degrees when looking fully up or down). Patching the 0.1f
+//    hip-fire target literal to 0.0f gives hip fire the same "no extra pitch"
+//    behavior that ADS already has.
+//
+// 2. Look sway. Mouse movement adds velocity to PlayerFpParent.rotationSpring,
+//    whose position rotates the arms and weapon (up to ~15 degrees during fast
+//    flicks). Spring.Update clamps position between its min and max limits every
+//    update, so setting both limits to zero pins the sway at zero.
+namespace CenteredAimSignatures
+{
+    // Inside the compiled PlayerFpParent.LateUpdate:
+    //
+    // movss    xmm0,[rsi+114]       (this.extraPitch)
+    // cvtss2sd xmm0,xmm0
+    // movzx    eax,byte ptr [rsi+FC] (this.aiming)
+    // mov      [rbp-....],rsi
+    // movsd    [rbp-....],xmm0
+    // test     eax,eax
+    // jne      aimingTarget          (aiming -> target 0)
+    // movsd    xmm1,[rbp-....]
+    // movss    xmm0,[rip+disp32]     <- 0.1f hip-fire target
+    // cvtss2sd xmm0,xmm0
+    //
+    // Live verification: this literal is read by exactly one instruction in
+    // LateUpdate (this one), and the signature is unique in executable memory.
+    inline constexpr const char* EXTRA_PITCH_TARGET =
+        "F3 0F 10 86 14 01 00 00 F3 0F 5A C0 0F B6 86 FC 00 00 00 "
+        "48 89 B5 ?? ?? ?? ?? F2 0F 11 85 ?? ?? ?? ?? 85 C0 "
+        "0F 85 ?? ?? ?? ?? F2 0F 10 8D ?? ?? ?? ?? "
+        "F3 0F 10 05 ?? ?? ?? ?? F3 0F 5A C0";
+
+    // The RIP-relative "movss xmm0,[rip+disp32]" begins 0x32 bytes into the match.
+    inline constexpr uintptr_t MOVSS_OFFSET = 0x32;
+
+    // disp32 begins 4 bytes into the 8-byte movss instruction.
+    inline constexpr uintptr_t DISP32_OFFSET = 0x04;
+
+    inline constexpr uintptr_t MOVSS_LENGTH = 0x08;
+
+    // The constant pool follows LateUpdate's code (the live literal sits 0xB55
+    // bytes past the match). Anything outside this window is rejected.
+    inline constexpr uintptr_t MAX_LITERAL_DISTANCE = 0x4000;
+
+    // 0.1f, the game's hip-fire extraPitch target.
+    inline constexpr unsigned char NORMAL_BYTES[4] = { 0xCD, 0xCC, 0xCC, 0x3D };
+
+    // 0.0f, the same target ADS uses.
+    inline constexpr unsigned char CENTERED_BYTES[4] = { 0x00, 0x00, 0x00, 0x00 };
+}
+
+namespace CenteredAimOffsets
+{
+    // PlayerFpParent + 0x58 points back to its Actor. Used to validate fpParent.
+    inline constexpr uintptr_t FP_PARENT_ACTOR = 0x58;
+
+    // PlayerFpParent + 0x68 points to the rotationSpring (a managed Spring object).
+    inline constexpr uintptr_t FP_PARENT_ROTATION_SPRING = 0x68;
+
+    // Spring + 0x30 = Vector3 min, Spring + 0x3C = Vector3 max.
+    // These six floats are contiguous.
+    inline constexpr uintptr_t SPRING_LIMITS = 0x30;
+
+    // The game's rotationSpring limits are (-15,-15,-15) to (15,15,15).
+    inline constexpr float DEFAULT_ROTATION_SPRING_LIMIT = 15.0f;
+}
+
+
 // These offsets describe the Mono runtime structures used to locate
 // ActorManager.instance without relying on the old UnityPlayer pointer chain.
 namespace MonoOffsets
